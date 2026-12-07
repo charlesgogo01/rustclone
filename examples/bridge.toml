@@ -1,0 +1,9 @@
+# Use the same absolute path and consistent remote definitions on every node.
+rclone_config = "/etc/rustclone/rclone.conf"
+
+# Existing upstream Rclone remote: supports any backend installed in that binary.
+[bridges.legacy]
+path = "existing-remote:base-directory"
+
+# Bridge endpoints can be paired with native local/S3/TOS endpoints.
+# Native credentials are passed to the child via environment, not command arguments.

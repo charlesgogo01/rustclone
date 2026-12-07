@@ -1,0 +1,71 @@
+[package]
+name = "rustclone"
+version = "0.27.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+description = "Rust data mover with TOS support and durable distributed workers"
+
+[dependencies]
+libc = "0.2"
+csv = "1.4"
+flate2 = "1.1"
+blake3 = "1.8"
+crc32fast = "1.5"
+crc32c = "0.6"
+whirlpool = "0.10"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+anyhow = "1"
+http = "1"
+reqsign-core = "3.2.0"
+reqsign-google = "3.3.0"
+reqsign-volcengine-tos = "3.1.1"
+async-trait = "0.1"
+aes = "0.8"
+base64 = "0.22"
+ctr = "0.9"
+chrono = "0.4"
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+hex = "0.4"
+md-5 = "0.10"
+mime_guess = "2"
+object_store = { version = "0.14.2", features = ["aws", "azure"] }
+object_store_opendal = "0.60.5"
+opendal = { version = "0.59.5", features = ["services-tos", "services-webdav", "services-gcs"] }
+quick-xml = { version = "0.42", features = ["serialize"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sha1 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
+toml = "0.9"
+uuid = { version = "1", features = ["v4", "serde"] }
+walkdir = "2"
+tempfile = "3"
+
+suppaftp = { version = "10.0.2", default-features = false, features = ["tokio-rustls-ring"] }
+rustls-native-certs = "0.8"
+bytes = "1"
+regex = "1"
+rand = "0.10.4"
+crypto_secretbox = "0.1.1"
+eme-mode = { version = "0.3.1", features = ["alloc", "zeroize"] }
+scrypt = { version = "0.11", default-features = false }
+data-encoding = "2"
+zeroize = "1"
+unicode-normalization = "0.1"
+russh = { version = "0.65.2", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "3.0.1"
+
+[dev-dependencies]
+hmac = "0.12"
+percent-encoding = "2"
+
+[profile.release]
+lto = "thin"
+strip = true

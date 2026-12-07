@@ -1,0 +1,8 @@
+[services.tos]
+kind = "tos-native"
+endpoint = "https://tos-cn-beijing.volces.com"
+bucket = "replace-with-your-bucket"
+region = "cn-beijing"
+access_key_env = "TOS_ACCESS_KEY_ID"
+secret_key_env = "TOS_SECRET_ACCESS_KEY"
+# session_token_env = "TOS_SESSION_TOKEN"

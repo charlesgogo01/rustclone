@@ -1,0 +1,1510 @@
+{
+  "version": "0.27.0",
+  "upstream": "v1.76.0",
+  "goal_complete": false,
+  "native_command_families": [
+    "copy",
+    "copyto",
+    "sync",
+    "check",
+    "ls",
+    "lsf",
+    "lsjson",
+    "size",
+    "cat",
+    "hashsum",
+    "md5sum",
+    "sha1sum",
+    "listremotes",
+    "move",
+    "moveto",
+    "backend (crypt encode/decode only)",
+    "checksum",
+    "filecopy",
+    "filecopy-submit",
+    "master",
+    "process status",
+    "process stop"
+  ],
+  "native_command_status": "subset_of_upstream_flags_and_semantics",
+  "native_extra_backend": "TOS native protocol/dedicated S3-compatible endpoint; Huawei OBS S3-V4 compatibility subset",
+  "modules": [
+    {
+      "upstream_module": "alias",
+      "literal_registered_name": "alias",
+      "native": true,
+      "status": "native_subset"
+    },
+    {
+      "upstream_module": "archive",
+      "literal_registered_name": "archive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "azureblob",
+      "literal_registered_name": "azureblob",
+      "native": true,
+      "status": "native_subset"
+    },
+    {
+      "upstream_module": "azurefiles",
+      "literal_registered_name": "azurefiles",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "b2",
+      "literal_registered_name": "b2",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "box",
+      "literal_registered_name": "box",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "cache",
+      "literal_registered_name": "cache",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "chunker",
+      "literal_registered_name": "chunker",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "cloudinary",
+      "literal_registered_name": "cloudinary",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "combine",
+      "literal_registered_name": "combine",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "compress",
+      "literal_registered_name": "compress",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "crypt",
+      "literal_registered_name": "crypt",
+      "native": true,
+      "status": "native_subset"
+    },
+    {
+      "upstream_module": "doi",
+      "literal_registered_name": "doi",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "dosya",
+      "literal_registered_name": "dosya",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "drime",
+      "literal_registered_name": "drime",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "drive",
+      "literal_registered_name": "drive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "dropbox",
+      "literal_registered_name": "dropbox",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "fichier",
+      "literal_registered_name": "fichier",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "filefabric",
+      "literal_registered_name": "filefabric",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "filelu",
+      "literal_registered_name": "filelu",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "filen",
+      "literal_registered_name": "filen",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "filescom",
+      "literal_registered_name": "filescom",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "ftp",
+      "literal_registered_name": "ftp",
+      "native": true,
+      "status": "native_subset"
+    },
+    {
+      "upstream_module": "gofile",
+      "literal_registered_name": "gofile",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "googlecloudstorage",
+      "literal_registered_name": "google cloud storage",
+      "native": true,
+      "status": "native_subset"
+    },
+    {
+      "upstream_module": "googlephotos",
+      "literal_registered_name": "google photos",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "hasher",
+      "literal_registered_name": "hasher",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "hdfs",
+      "literal_registered_name": "hdfs",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "hidrive",
+      "literal_registered_name": "hidrive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "http",
+      "literal_registered_name": "http",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "huaweidrive",
+      "literal_registered_name": "huaweidrive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "iclouddrive",
+      "literal_registered_name": "iclouddrive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "imagekit",
+      "literal_registered_name": "imagekit",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "internetarchive",
+      "literal_registered_name": "internetarchive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "internxt",
+      "literal_registered_name": "internxt",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "jottacloud",
+      "literal_registered_name": "jottacloud",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "kdrive",
+      "literal_registered_name": "kdrive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "koofr",
+      "literal_registered_name": "koofr",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "linkbox",
+      "literal_registered_name": "linkbox",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "local",
+      "literal_registered_name": "local",
+      "native": true,
+      "status": "native_subset"
+    },
+    {
+      "upstream_module": "mailru",
+      "literal_registered_name": "mailru",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "mega",
+      "literal_registered_name": "mega",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "memory",
+      "literal_registered_name": "memory",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "netstorage",
+      "literal_registered_name": "netstorage",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "onedrive",
+      "literal_registered_name": "onedrive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "opendrive",
+      "literal_registered_name": "opendrive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "oracleobjectstorage",
+      "literal_registered_name": "oracleobjectstorage",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "pcloud",
+      "literal_registered_name": "pcloud",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "pikpak",
+      "literal_registered_name": "pikpak",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "pixeldrain",
+      "literal_registered_name": "pixeldrain",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "premiumizeme",
+      "literal_registered_name": "premiumizeme",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "protondrive",
+      "literal_registered_name": "protondrive",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "putio",
+      "literal_registered_name": "putio",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "qingstor",
+      "literal_registered_name": "qingstor",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "quatrix",
+      "literal_registered_name": "quatrix",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "s3",
+      "literal_registered_name": "s3",
+      "native": true,
+      "status": "native_subset"
+    },
+    {
+      "upstream_module": "seafile",
+      "literal_registered_name": "seafile",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "sftp",
+      "literal_registered_name": "sftp",
+      "native": true,
+      "status": "native_subset"
+    },
+    {
+      "upstream_module": "shade",
+      "literal_registered_name": "shade",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "sharefile",
+      "literal_registered_name": "sharefile",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "sia",
+      "literal_registered_name": "sia",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "smb",
+      "literal_registered_name": "smb",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "storj",
+      "literal_registered_name": "storj",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "sugarsync",
+      "literal_registered_name": "sugarsync",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "swift",
+      "literal_registered_name": "swift",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "ulozto",
+      "literal_registered_name": "ulozto",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "union",
+      "literal_registered_name": "union",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "webdav",
+      "literal_registered_name": "webdav",
+      "native": true,
+      "status": "native_subset"
+    },
+    {
+      "upstream_module": "yandex",
+      "literal_registered_name": "yandex",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    },
+    {
+      "upstream_module": "zoho",
+      "literal_registered_name": "zoho",
+      "native": false,
+      "status": "bridge_only_not_rewritten"
+    }
+  ],
+  "inventory_note": "Upstream backend modules containing fs.Register calls, with literal fs.RegInfo names where available. Modules may support multiple providers. Inventory is not runtime validation.",
+  "native_filters": {
+    "status": "subset_of_upstream_filter_options_and_regex_syntax",
+    "flags": [
+      "include",
+      "exclude",
+      "filter",
+      "include-from",
+      "exclude-from",
+      "filter-from",
+      "files-from",
+      "files-from-raw",
+      "files-from0",
+      "min-size",
+      "max-size",
+      "max-depth",
+      "ignore-case",
+      "delete-excluded",
+      "min-age",
+      "max-age",
+      "hash-filter"
+    ],
+    "distributed_submission_protocol": 3,
+    "worker_protocol": 2,
+    "advanced_distributed_submission_protocol": 5,
+    "resolution": "relative ages become absolute UTC bounds and random partitions become fixed numeric K/N at submission; durable manifests remain unchanged across retry/restart",
+    "hash_algorithm": "Unicode NFC, Go-compatible simple lowercase, MD5 first 8 bytes little endian modulo N",
+    "not_supported": [
+      "metadata filters",
+      "exclude-if-present",
+      "all duration/error edge cases",
+      "per-partition reservation exemptions",
+      "complete traversal pruning",
+      "streamed large file lists"
+    ],
+    "current_worker_protocol": 4,
+    "compatible_worker_protocols": [
+      2,
+      3,
+      4
+    ],
+    "move_worker_protocol": 3
+  },
+  "native_configuration": {
+    "status": "subset_of_upstream_configuration_semantics",
+    "formats": [
+      "native TOML",
+      "Rclone INI",
+      "RCLONE_ENCRYPT_V0 (read-only, RCLONE_CONFIG_PASS)"
+    ],
+    "native_ini_types": [
+      "local",
+      "alias",
+      "s3",
+      "webdav",
+      "ftp",
+      "sftp",
+      "azureblob",
+      "google cloud storage",
+      "crypt"
+    ],
+    "credential_formats": [
+      "plain S3 access/secret/session keys",
+      "Rclone obscure WebDAV/FTP passwords",
+      "SFTP obscured password and key passphrase",
+      "SFTP escaped INI key_pem",
+      "Azure plain SharedKey",
+      "Azure SAS URL and supported connection strings",
+      "GCS explicit service-account JSON file or inline JSON",
+      "GCS static OAuth access token or explicit anonymous mode",
+      "crypt obscured password/password2; TOML plaintext environment references"
+    ],
+    "supported": [
+      "explicit --config and RCLONE_CONFIG",
+      "remote/backend environment overrides",
+      "dynamic S3 bucket paths",
+      "nested aliases",
+      "basic listremotes in INI declaration order",
+      "dynamic Azure container paths and container-scoped SAS restrictions",
+      "dynamic GCS bucket paths",
+      "explicit GCS service-account JWT OAuth exchange, process credential cache and refresh",
+      "HuaweiOBS INI provider with V1 listing and unsigned V4 payloads"
+    ],
+    "not_supported": [
+      "default home-directory configuration search",
+      "environment-only remote declarations",
+      "all advanced options",
+      "all filename encodings (FTP requires None or Raw)",
+      "default-section inheritance",
+      "inline connection strings",
+      "interactive configuration and writes",
+      "password command",
+      "user OAuth login/refresh and implicit identity chains",
+      "bucket root listing or creation"
+    ]
+  },
+  "native_sftp": {
+    "status": "native_subset",
+    "protocol": "SFTP v3 over SSH (russh and russh-sftp)",
+    "authentication": [
+      "password",
+      "private key file",
+      "private key environment reference",
+      "encrypted key passphrase"
+    ],
+    "host_trust": [
+      "exact or hashed known_hosts",
+      "pinned OpenSSH host_keys"
+    ],
+    "publication": "exclusive temporary file followed by POSIX rename extension or standard rename; refused replacement preserves target",
+    "distributed_paths": "canonical server absolute path stored in durable task endpoint",
+    "not_supported": [
+      "SSH agent",
+      "proxy and jump hosts",
+      "host certificates and known_hosts markers",
+      "SSH configuration discovery",
+      "remote shell hash commands",
+      "all filename encodings and advanced flags",
+      "server-side copy and conditional writes",
+      "versions and complete metadata parity"
+    ]
+  },
+  "native_move": {
+    "status": "native_subset",
+    "execution": "all copy phases complete before any source removal; ignore-existing preserves source; default and explicit metadata/hash policies can skip using weaker comparisons",
+    "durability": "verified SHA-256 copy receipt or independent default/explicit metadata/MD5 comparison record and source-removal task committed together; ignore-existing creates no removal",
+    "receipt": [
+      "size",
+      "sha256"
+    ],
+    "submission_protocol": 4,
+    "worker_protocol": 3,
+    "legacy_worker_protocol": 2,
+    "source_scope": "exclusive against both readers and writers",
+    "not_supported": [
+      "server-side move/rename optimization",
+      "delete-empty-src-dirs",
+      "create-empty-src-dirs",
+      "complete modtime/metadata parity",
+      "atomic directory move",
+      "storage-side distributed fencing"
+    ],
+    "comparison_receipt": [
+      "destination key",
+      "size",
+      "modified",
+      "etag",
+      "version (when available)",
+      "reason: absent for legacy size_only; update_newer, update_same_time, checksum_no_hash or window_match, or time_unavailable"
+    ],
+    "transfer_submission_protocol": 7,
+    "update_submission_protocol": 8,
+    "comparison_submission_protocol": 9,
+    "stored_hash_submission_protocol": 10,
+    "stored_hash_receipt": [
+      "algorithm md5",
+      "source digest or unavailable",
+      "destination digest/unavailable/unqueried",
+      "destination snapshot",
+      "hash_match or hash_unavailable reason"
+    ],
+    "cloud_hash_submission_protocol": 11,
+    "default_comparison_submission_protocol": 15
+  },
+  "native_azure_blob": {
+    "status": "native_subset",
+    "protocol": "Azure Blob HTTP API through Rust object_store",
+    "authentication": [
+      "SharedKey",
+      "container/account SAS",
+      "supported connection strings",
+      "explicit emulator",
+      "anonymous public reads",
+      "TOML static bearer token (HTTP contract only)"
+    ],
+    "native_ini_path": "remote:container/prefix",
+    "publication": "Put Blob or staged Put Block plus Put Block List",
+    "validated_fixtures": [
+      "Azurite 3.38.0 flat account",
+      "Azurite 3.38.0 versioned account",
+      "azure-storage-blob 12.31.1 Python SDK",
+      "independent HTTP credential-redaction contract"
+    ],
+    "not_supported": [
+      "live Azure validation",
+      "default OAuth/environment/CLI/MSI identity chains",
+      "OAuth refresh",
+      "HNS/ADLS directory semantics",
+      "directory markers",
+      "container listing/creation",
+      "all access tiers, metadata and snapshot policies",
+      "complete filename encodings"
+    ]
+  },
+  "durable_multipart": {
+    "status": "native_s3_tos_obs_distributed_subset",
+    "destination_types": [
+      "s3",
+      "tos_s3_compatible",
+      "tos-native",
+      "obs_s3_v4_compatible"
+    ],
+    "minimum_file_bytes": 16777216,
+    "minimum_part_bytes": 8388608,
+    "worker_protocol": 4,
+    "legacy_worker_protocols": [
+      2,
+      3
+    ],
+    "legacy_scope": "tasks without persisted multipart state; move still requires at least protocol 3",
+    "journal": [
+      "upload ID",
+      "part geometry",
+      "part index",
+      "opaque part ETag",
+      "part SHA-256"
+    ],
+    "source_validation": "reread complete source; compare replayed parts to durable SHA-256; validate source snapshot before completion; verify published target SHA-256",
+    "not_supported": [
+      "standalone CLI restart resume",
+      "other destination protocols",
+      "multiple machines uploading one object concurrently",
+      "storage-side fencing",
+      "guaranteed immediate remote cleanup on cancellation"
+    ]
+  },
+  "distributed_manifest": {
+    "status": "default_streaming_publication_with_optional_atomic_scan",
+    "batch_objects": 128,
+    "states": [
+      "planning",
+      "scanning",
+      "running",
+      "succeeded",
+      "failed",
+      "cancelled"
+    ],
+    "source_membership": "SQLite indexed manifest keys",
+    "backend_enumeration": {
+      "webdav_ftp_sftp": "one directory response plus pending traversal paths",
+      "optional_bridge": "incremental JSON sequence with bounded 128-item channel",
+      "local_s3_tos_azure_gcs": "object stream"
+    },
+    "interrupted_scan": "completed-scan jobs retain existing lease/retry/multipart resume; unfinished scans fail at master restart and need cancellation followed by a fresh submission",
+    "coordinator_ownership": "exclusive adjacent lock file keyed by canonical queue path",
+    "not_supported": [
+      "bounds independent of one directory response",
+      "scan cursor recovery",
+      "automatic history retention cleanup",
+      "multi-coordinator HA",
+      "SQLite WAL over network shared filesystems",
+      "bounded full check/dry-run plans"
+    ],
+    "bucket_inventory_input": {
+      "source_list_required": false,
+      "per_object_head": true,
+      "head_parallelism": 1,
+      "batch_objects": 128,
+      "parser_channel_rows": 128,
+      "report_spool": "temporary disk; gzip streamed into CSV parser after raw-byte verification",
+      "manifest_limit_bytes": 67108864,
+      "activation": "default streaming publication, optional --atomic-scan; scan/copy completion barrier before destructive actions"
+    },
+    "filesystem_copy": "default streaming first-record/128-object publication; --atomic-scan retains complete-scan activation; destination listing omitted for copy-only file jobs",
+    "asynchronous_submission_protocol": 19
+  },
+  "native_gcs": {
+    "status": "native_subset",
+    "protocol": "GCS JSON API via native Rust reqwest and OpenDAL",
+    "authentication": [
+      "explicit service-account JSON file",
+      "service-account JSON environment reference",
+      "INI inline service-account JSON",
+      "static OAuth access token",
+      "explicit anonymous"
+    ],
+    "native_ini_path": "remote:bucket/prefix",
+    "publication": "local disk spool then 8 MiB JSON resumable upload; generation-conditional publication",
+    "reads": "metadata and media select the same generation, including historical generations; raw Content-Encoding gzip bytes",
+    "validated_fixtures": [
+      "fake-gcs-server 1.56.1",
+      "google-cloud-storage 3.9.0 Python SDK",
+      "independent RSA JWT OAuth and explicit-token gateway",
+      "actual pinned rclone v1.76.0",
+      "two actual Worker processes, coordinator restart and service-account key rotation"
+    ],
+    "not_supported": [
+      "live Google Cloud IAM validation",
+      "interactive user OAuth and ADC/environment/instance identity chains",
+      "Requester Pays",
+      "bucket listing/creation",
+      "directory markers",
+      "all encodings and metadata semantics",
+      "persistent GCS upload-session resume",
+      "cross-machine parallel parts of one object"
+    ]
+  },
+  "native_crypt": {
+    "status": "native_subset",
+    "format": "Rclone crypt scrypt N=16384,r=8,p=1; AES-256 EME filenames; XSalsa20-Poly1305 64 KiB content blocks",
+    "filename_modes": [
+      "standard",
+      "off",
+      "obfuscate"
+    ],
+    "filename_encodings": [
+      "base32",
+      "base64",
+      "base32768"
+    ],
+    "supported": [
+      "directory encryption switch",
+      "custom/empty off-mode suffix",
+      "name-only encryption",
+      "strict names",
+      "nested native crypt",
+      "native backend encode/decode",
+      "authenticated plaintext ranges",
+      "ciphertext-only disk spool before publication",
+      "copy/move/sync/check and inspection commands",
+      "physical backing-path overlap reservations",
+      "key-bound persisted namespace and configuration fingerprints",
+      "client/coordinator crypt fingerprint agreement"
+    ],
+    "submission_protocol": 6,
+    "worker_feature": "crypt_worker_feature=1 alongside ordinary worker protocol 3/4",
+    "durable_metadata": "plaintext names, sizes and SHA-256 receipts; keys/passwords are not persisted",
+    "validated": [
+      "actual Rclone v1.76.0 bidirectional reads/writes and names",
+      "independent Moto S3 and Boto3",
+      "injected native TOS HTTP fixture with independent signatures",
+      "coordinator restart and two Worker processes",
+      "actual v0.13 coordinator/Worker compatibility guards"
+    ],
+    "not_supported": [
+      "native wrapper around optional bridge endpoints",
+      "server-side cross-config optimization",
+      "pass_bad_blocks recovery",
+      "show_mapping logging",
+      "complete metadata and empty-directory semantics",
+      "persistent encrypted-destination upload resume",
+      "physical multi-host and other cloud vendor validation"
+    ]
+  },
+  "native_transfer_policies": {
+    "status": "native_subset",
+    "flags": [
+      "ignore-existing",
+      "ignore-times",
+      "I",
+      "size-only",
+      "update",
+      "u",
+      "checksum",
+      "c",
+      "modify-window"
+    ],
+    "boolean_values": "Go strconv.ParseBool spellings, optional equals value, last occurrence wins",
+    "priority": "copy/move: ignore-existing > ignore-times > update branches > standalone size-only; size-only also affects older-target update comparison; check only applies size-only",
+    "default_comparison": "Current CLI with no explicit comparison flag freezes native_default=true and backend precision/capabilities. Different size transfers; equal size with unsupported times or absolute logical-time difference less than max backend precision skips; otherwise equal available MD5 repairs destination time without data transfer; no common/available hash or hash mismatch forces transfer.",
+    "move_skips": {
+      "ignore_existing": "preserve source and target, create no source-removal task",
+      "size_only": "same-size target retained and source removed, even when contents differ; independent metadata comparison record, no SHA-256 content guarantee"
+    },
+    "check_size_only": "compare metadata sizes without object-data reads",
+    "durability": "freeze policy per plan/task; persist metadata comparison receipts and skipped outcome separately from verified SHA-256 receipts",
+    "distributed_submission_protocol": 7,
+    "worker_feature": {
+      "header": "X-Rustclone-Transfer",
+      "value": "1"
+    },
+    "legacy_worker_behavior": "active-policy tasks excluded from legacy claims; absent/false policy fields preserve ordinary wire compatibility",
+    "resume_interaction": "metadata-only skip aborts and resets existing native S3/TOS multipart session; fresh ignore-times execution forces writes for identical large targets",
+    "validated": [
+      "actual pinned Rclone local commands, combinations and bool forms",
+      "native crypt and optional migration bridge",
+      "independent S3 gateway refusing all object data GETs",
+      "lost finish response, killed worker, coordinator restart, persisted size-only source removal",
+      "actual v0.14 client/coordinator/worker compatibility isolation",
+      "update nanosecond boundary and local timestamp comparisons against actual pinned Rclone",
+      "actual v0.15 legacy policy compatibility and update isolation",
+      "independent S3 denies GET for newer/equal-time skips and update move recovery after committed finish response loss",
+      "crypt no-common-hash path forces rewrite including persistent native S3 multipart uploads",
+      "actual v1.76 checksum/window/update/size-only precedence, strict window boundaries, signed nanosecond parsing and local timestamp comparisons",
+      "actual v0.16 coordinator and Worker isolation; current Worker continues protocol-8 jobs on old coordinator",
+      "no-common-hash crypt fallback with independent S3 refusing object GET or multipart creation; committed finish-response-loss recovery",
+      "native stored MD5 with no remote data GET, independent missing-hash fallbacks, actual v0.17 compatibility and durable hash-change rejection",
+      "Azure/GCS system hashes, distinct invalid-field behavior, cross-cloud zero-download checks and protocol-11 persistence/compatibility",
+      "protocol-15 default size/mtime/MD5 selection, native time repair/upload metadata, frozen weak move records, actual v0.22 compatibility and independent provider tests"
+    ],
+    "not_supported": [
+      "complete default modification-time/backend-hash comparison parity",
+      "immutable",
+      "all metadata/error-code semantics",
+      "storage-side distributed fencing",
+      "complete local filesystem timestamp precision probing",
+      "per-object upstream hash availability/error semantics",
+      "all provider timestamp formats and options; default logical mtime is implemented for the documented subset"
+    ],
+    "distributed_update_submission_protocol": 8,
+    "update_worker_feature": {
+      "header": "X-Rustclone-Update",
+      "value": "1",
+      "also_requires_transfer_feature": 1
+    },
+    "update": {
+      "comparison": "destination newer by at least frozen precision: skip at any size; strictly inside precision window: size compare; source newer: compare content when a common hash exists, otherwise transfer; size-only overrides older-target content comparison",
+      "move": "skipped newer or same-time/same-size targets are retained while source is deleted; distinct metadata reasons persist separately from SHA-256 receipts",
+      "local_timestamps": "ordinary native local destinations preserve source modification time for update transfers and repair older hash-equal targets; unrelated default behavior remains incomplete",
+      "frozen_capabilities": "coordinator resolves window_ns and advertised common-hash support once per plan; task-specific values survive retry/restart",
+      "native_precision": "1ns for native local/S3/TOS/Azure/GCS, 1s for FTP/SFTP/WebDAV; crypt inherits underlying precision and advertises no content hashes",
+      "bridge_precision": "queried from upstream backend features, common hash intersection and unsupported-modtime one-second fallback",
+      "submission": "protocol 8 and separate update worker capability; original protocol-7 policies remain compatible with v0.15"
+    },
+    "distributed_comparison_submission_protocol": 9,
+    "comparison_worker_feature": {
+      "header": "X-Rustclone-Comparison",
+      "value": "1",
+      "also_requires_transfer_feature": 1
+    },
+    "checksum_and_window": {
+      "checksum": "size plus content comparison when backend hash capabilities overlap; no common hash falls back to size only, including moves",
+      "implementation_gap": "Native local/S3/TOS/Azure/GCS checksum paths use MD5/system metadata. Some bridges, complete provider/SSE rules, directory-list hash caching, unusual malformed hash lengths, non-MD5 types and default comparison remain incomplete.",
+      "window": "strict absolute time difference below max(requested nanoseconds, backend precision); unsupported-modtime update fallback is one second",
+      "syntax": "Go time.Duration ns/us/µs/μs/ms/s/m/h, exact signed integer nanosecond limits and Go-compatible fractional mantissa rounding; no extended day/month/year/date/off syntax",
+      "durability": "normalized window, advertised common-hash capability and checksum_no_hash/window_match metadata reasons frozen with tasks and persisted receipts",
+      "local_timestamps": "actual selected-policy writes preserve source mtime; non-checksum hash-equal window comparisons repair mtime; checksum equality leaves existing mtime unchanged",
+      "legacy_default": "Persisted tasks and raw legacy API requests without the marker retain full-download SHA-256 comparisons. Explicit transfer flags retain their separately versioned policies. No silent protocol downgrade.",
+      "update_interaction": "newer target skips; inside window checksum overrides implicit size-only even when explicit size-only is also set; older target can still be skipped by size-only",
+      "worker_compatibility": "protocol 9 submission plus separate comparison feature; update and transfer feature guards remain independent",
+      "unsupported_modtime": "generic WebDAV and bridge backends declaring ModTimeNotSupported use a separate time_unavailable size-only record for standalone windows; update retains its one-second newer/older decision fallback"
+    },
+    "stored_hash_submission_protocol": 10,
+    "stored_hash_worker_feature": {
+      "header": "X-Rustclone-Stored-Hashes",
+      "value": "1",
+      "also_requires_comparison_feature": 1,
+      "also_requires_transfer_feature": 1
+    },
+    "stored_hashes": {
+      "native_endpoints": [
+        "local",
+        "S3",
+        "TOS S3 compatible",
+        "TOS native",
+        "Azure Blob (cloud semantics marker)",
+        "GCS (cloud semantics marker)"
+      ],
+      "reads": "local streamed MD5; remote HEAD uses 32-hex ETag or valid 16-byte Base64 md5chksum metadata, with metadata overriding HEAD ETag",
+      "object_unavailability": "multipart/non-MD5 ETags without valid metadata are unavailable; checksum falls back to equal sizes, including moved-source deletion",
+      "source_first": "missing source hash leaves target hash explicitly unqueried; metadata-only local stat avoids requiring data-read permission",
+      "receipts": "hash_match/hash_unavailable with algorithm, optional digest values, unqueried-target marker and destination snapshot, separate from actual-copy SHA-256 receipts",
+      "removal": "revalidate snapshots and persisted digest/availability; changed values retain source even when ETag/mtime do not change; retries retain original records",
+      "semantics_versioning": "current CLI enables stored_hashes for checksum; old protocol-9 client requests and pre-existing tasks with absent marker keep legacy execution",
+      "durability": "same transaction commits checksum record and source-removal task; lease reclaim and lost finish report remain recoverable",
+      "validation": [
+        "independent S3 blocks every object GET for matching/missing MD5",
+        "pinned Rclone single-object behavior including metadata override, invalid values, multipart and actual writes",
+        "unreadable local-target skip and versioned live-source deletion",
+        "actual v0.17 client/coordinator/Worker compatibility",
+        "committed finish reply loss, Worker killed, coordinator restart and MD5-only metadata mutation",
+        "TOS native independently signed HEAD and metadata parsing contract"
+      ],
+      "not_validated": [
+        "real TOS/S3 accounts",
+        "all providers and SSE ETag rules",
+        "complete Rclone directory-list hash cache behavior",
+        "storage-side distributed fencing",
+        "remaining backends and hash types"
+      ]
+    },
+    "cloud_hash_submission_protocol": 11,
+    "cloud_hash_worker_feature": {
+      "header": "X-Rustclone-Cloud-Hashes",
+      "value": "1",
+      "also_requires_stored_hash_feature": 1
+    },
+    "cloud_hashes": {
+      "native_endpoints": [
+        "Azure Blob",
+        "GCS"
+      ],
+      "fields": "Azure HEAD Content-MD5; GCS JSON object resource md5Hash; opaque ETag and user md5chksum metadata are ignored",
+      "missing_and_invalid": "missing fields are unavailable; invalid Azure Base64 errors, invalid GCS Base64 becomes unavailable; CR/LF and nonzero Base64 pad bits follow Go; decoded non-MD5 lengths currently error",
+      "durability": "cloud-scoped task and proof marker freezes endpoint eligibility; values are rechecked before source removal and original proof retained on retry",
+      "legacy": "old cloud_hashes-absent tasks and protocol-10 clients retain v0.18 endpoint scope; new CLI checksum requires protocol 11 and cloud worker feature",
+      "validated": [
+        "independent Azurite and fake-gcs-server with actual upstream comparison",
+        "local/cloud and cross Azure/GCS no-data-GET checksum paths",
+        "finish reply loss, killed Worker, coordinator restart and two Workers",
+        "checksum changes with otherwise stable object metadata retain source; original proof reused after restoration",
+        "actual v0.18 coordinator/client/Worker compatibility"
+      ],
+      "remaining": [
+        "real cloud IAM and provider variants",
+        "all malformed hash lengths",
+        "complete directory-list hash cache selection",
+        "non-MD5 algorithms and default comparator"
+      ]
+    },
+    "default_submission_protocol": 15,
+    "default_worker_feature": {
+      "header": "X-Rustclone-Default-Comparison",
+      "value": "1"
+    },
+    "default_legacy_behavior": "Persisted tasks and raw legacy API requests without the marker retain full-download SHA-256 comparisons. Explicit transfer flags retain their separately versioned policies. No silent protocol downgrade."
+  },
+  "native_check": {
+    "status": "native subset; not complete upstream check parity",
+    "flags": [
+      "--download",
+      "--one-way",
+      "--size-only"
+    ],
+    "default": "size first; shared native MD5 for local/S3/TOS/Azure/GCS, otherwise size fallback; parallel MD5 reads cancel on first unavailable hash/error",
+    "download": "full SHA-256 streamed content equality after size comparison; size-only has precedence",
+    "read_only": "no writes or deletion; copy-selection flags do not suppress mismatches",
+    "failure_collection": "direct checks collect every error; distributed jobs continue pending checks after mismatches and fail after all tasks reach terminal state",
+    "manifest": "destination-only names become check_extra tasks after atomic publication; one-way omits them; legacy unmarked check requests retain planning-time extra rejection",
+    "durability": "flags and resolved hash capability persist in task JSON across restart/lease recovery; actual v0.19 client/Worker jobs keep original SHA checks; old Workers cannot lease new tasks",
+    "fixtures": "actual pinned Rclone; local files; Moto S3 and Azurite/fake-GCS with data-read-denial proxies; independent WsgiDAV; crypt interoperability; real independent coordinator/Worker processes",
+    "not_implemented": [
+      "exact upstream exit codes/logs/statistics",
+      "directory-list hash caching",
+      "every file/directory name conflict and normalization case",
+      "SFTP remote shell hashes",
+      "all malformed hash lengths and provider-specific checksums",
+      "control-character filename encoding and paths"
+    ],
+    "submission_protocol": 12,
+    "worker_feature": 1,
+    "validation_main_scenarios": 25,
+    "validation_ci_mode_scenarios": 23,
+    "result_extension": "Current CLI freezes check.reports=true and typed results. v0.20 check markers without reports retain native MD5/size behavior; older tasks without any check marker retain download-SHA checks.",
+    "sum_support": "All 14 advertised hash algorithms for local/download SUM checks with frozen distributed expectations; backend hash variants, none sentinel and non-UTF-8 input remain incomplete"
+  },
+  "native_check_reports": {
+    "status": "native subset; complete upstream compatibility remains unfinished",
+    "flags": [
+      "--combined",
+      "--missing-on-src",
+      "--missing-on-dst",
+      "--match",
+      "--differ",
+      "--error"
+    ],
+    "direct_checkers": "--checkers defaults to 8 for direct checks",
+    "format": "Rclone sigils = match, - missing on source, + missing on destination, * size/content differs, ! hash/read error; category reports contain bare names",
+    "outputs": "- selects stdout with no success/status JSON contamination; empty paths disable output; existing files truncate; repeated flags use final path",
+    "classification": "explicit typed categories, never inferred from arbitrary storage error strings; explicit bridge uses upstream combined sigil for differences",
+    "durability": "typed outcome stored with each task finish; exhausted leases produce error outcomes; rejected stale finishes cannot replace terminal results",
+    "compatibility": "protocol 13, independent Worker report feature and export protocol 1; actual v0.20 clients/Workers process their legacy tasks but cannot lease structured tasks; actual v0.20 coordinators fail client preflight",
+    "export": "completed structured check jobs only; at most 256 entries/page in task order; generation changes on retry; current client stages every page to bounded buffered disk storage before opening output files",
+    "retry": "failed tasks only; completed matches are retained; retry during paginated export invalidates its generation rather than mixing outcomes",
+    "verified": "six direct reports versus actual pinned Rclone, stdout/category combinations, empty/overwritten files, raw spaces/Unicode, unreadable local data, explicit bridge, two Workers, SQLite/coordinator reopen, 520-row export, retry between pages preserving sentinel output and subsequent repaired generation",
+    "known_limits": [
+      "Native object_store paths reject newline-containing filenames before reporting; actual upstream accepts them and reports its standard control-character encoding. Full control-character path support remains incomplete.",
+      "exact upstream exit codes and stats",
+      "all filesystem normalization/conflict cases",
+      "report-file publication is not a multi-file atomic transaction",
+      "non-UTF-8 SUM text, none sentinel and exact command output"
+    ],
+    "submission_protocol": 13,
+    "worker_feature": 1,
+    "export_protocol": 1,
+    "validation_main_scenarios": 23,
+    "validation_ci_mode_scenarios": 21
+  },
+  "native_sum_checksum": {
+    "status": "native subset; complete Rclone parity remains unfinished",
+    "commands": [
+      "checksum HASH SUMFILE DEST",
+      "check SUMFILE DEST --checkfile HASH",
+      "submit SUMFILE DEST --mode check --checkfile HASH",
+      "check --checkfile",
+      "hashsum/md5sum/sha1sum --checkfile",
+      "submit --mode check --checkfile"
+    ],
+    "native_algorithms": [
+      "md5",
+      "sha1",
+      "whirlpool",
+      "crc32",
+      "sha256",
+      "sha512",
+      "blake3",
+      "xxh3",
+      "xxh128",
+      "crc32c",
+      "dropbox",
+      "hidrive",
+      "mailru",
+      "quickxor"
+    ],
+    "parsing": "Rclone SUM text/binary separators, case-insensitive digest values, first duplicate wins, NFC path normalization, CRLF/unterminated input and bufio 4096-byte fragments; malformed format lines skipped",
+    "hash_semantics": "target-side stored hash by default; unsupported backend algorithms error instead of downloading; individual unavailable MD5 values match upstream fallback; --download hashes bytes; --size-only does not suppress SUM hashes",
+    "filters": "SUM input itself ignores file filters; target objects use full filters and absent-name census uses remote-name rules only",
+    "read_only": "unsafe SUM names can produce missing reports but never open paths outside the destination; SUM may lie within destination tree",
+    "distributed": "SUM source is snapshot-checked and spooled, then parsed into SQLite in bounded batches; expected values freeze into tasks; source is never reread by Workers and can be removed after publication",
+    "atomicity": "temporary rows and unactivated tasks cannot be claimed, including by fully capable SUM Workers; failed reads/parses cancel staging; consumed expectation rows and final temporary cache are deleted in bounded batches before activation",
+    "retry": "failed SUM object and missing checks refresh current destination snapshots on explicit retry, preserving original expected digests; completed results remain; report export generation changes",
+    "compatibility": "submission protocol 14, X-Rustclone-Sum-Checks: 1 feature; actual v0.21 clients/Workers continue ordinary checks and cannot claim SUM tasks; current client rejects an actual v0.21 coordinator before submission",
+    "verified_sources": [
+      "local",
+      "S3",
+      "crypt",
+      "explicit upstream bridge"
+    ],
+    "verified_targets": [
+      "local",
+      "S3",
+      "Azure Blob",
+      "GCS",
+      "crypt",
+      "explicit upstream bridge"
+    ],
+    "memory_scope": {
+      "objects": 200000,
+      "baseline_rss_bytes": 25296896,
+      "peak_sampled_rss_bytes": 25804800,
+      "increase_bytes": 507904,
+      "sampled_claim_max_seconds": 0.2352155000262428,
+      "scope": "sampled coordinator RSS for paginated SUM planning, not a universal production bound"
+    },
+    "verification": "actual pinned Rclone for 81 local/S3/bridge SUM cases, additional Azure/GCS and crypt cases, data-GET denial gateways, deleted SUM input, coordinator/Worker restart and failed-check repair; all 14 local/download algorithms and extended protocol-16 persistence are verified by native_hashsum_e2e",
+    "direct_plan_scope": "direct CLI/dry-run materializes a complete task plan; bounded coordinator measurements apply to distributed submit",
+    "known_limits": [
+      "UTF-8 SUM text only; control-character paths and exact warnings/exit codes/statistics remain incomplete",
+      "Backend stored-hash and directory-cache/provider variants remain incomplete",
+      "Real cloud accounts and physical multi-host deployment remain unverified"
+    ],
+    "extended_algorithms_protocol": {
+      "submission_protocol": 16,
+      "worker_feature": {
+        "header": "X-Rustclone-Extended-Hashes",
+        "value": "1"
+      },
+      "scope": "11 algorithms beyond MD5/SHA1/SHA256 use this marker; the original three remain protocol 14",
+      "verification": "actual v0.23 worker cannot lease extended algorithms, old client/worker still complete MD5, new client rejects old coordinator before publication; deleted SUM files, coordinator restart, two workers, reports and malformed raw protocol requests verified",
+      "previous_binary": {
+        "version": "0.23.0",
+        "sha256": "2b3303ea6eb353dca629a2be964cbfff8be5c997a1012b56273a306fa60b8951"
+      }
+    },
+    "submission_protocol": 14,
+    "extended_submission_protocol": 16,
+    "worker_feature": 1,
+    "extended_worker_feature": 1,
+    "validation_main_scenarios": 81,
+    "extended_hash_validation_main_scenarios": 179
+  },
+  "native_default_comparison": {
+    "status": "native subset; complete Rclone parity remains unfinished",
+    "commands": [
+      "copy",
+      "copyto",
+      "move",
+      "moveto",
+      "sync",
+      "submit copy/copyto/move/moveto/sync"
+    ],
+    "selection": "Current CLI with no explicit comparison flag freezes native_default=true and backend precision/capabilities. Different size transfers; equal size with unsupported times or absolute logical-time difference less than max backend precision skips; otherwise equal available MD5 repairs destination time without data transfer; no common/available hash or hash mismatch forces transfer.",
+    "legacy": "Persisted tasks and raw legacy API requests without the marker retain full-download SHA-256 comparisons. Explicit transfer flags retain their separately versioned policies. No silent protocol downgrade.",
+    "hashes": "MD5 for native local/S3/TOS/Azure/GCS; standard crypt, FTP/SFTP and generic WebDAV expose no native common hashes. Explicit bridge can use upstream MD5. Actual transfers retain SHA-256 data verification.",
+    "timestamps": {
+      "local": "nanosecond modification time",
+      "sftp": "SFTP v3 second precision and setstat",
+      "ftp": "second precision with MFMT and MDTM/MLST modify; unsupported time falls back to size",
+      "webdav": "generic DAV modification time unsupported; size fallback",
+      "s3_tos": "exact signed integer nanoseconds encoded as decimal seconds in mtime; invalid metadata falls back to server time",
+      "azure": "RFC3339 mtime metadata, otherwise server time",
+      "gcs": "RFC3339 mtime or goog-reserved-file-mtime seconds, otherwise server updated time",
+      "crypt": "logical time read/set through the bound encrypted backing path"
+    },
+    "time_repair": "Local FileTimes, FTP MFMT, SFTP setstat; S3 conditional metadata-replacing self-copy preserves user metadata and content attributes; Azure conditional metadata PUT; GCS conditional server copyTo with user/content metadata; native TOS TOS4-signed POST ?metadata and REPLACE_NEW.",
+    "uploads": "Default uploads carry logical source time; S3/TOS multipart uploads add available source MD5 as md5chksum. Durable multipart initiation carries the same attributes. Encrypted namespaces never receive a plaintext MD5 field.",
+    "filters": "Default age filtering reads logical mtime while physical source/target snapshots remain unchanged for identity checks.",
+    "move_guarantee": "A metadata comparison record is independent of a SHA-256 copy receipt. Same-size/time and unsupported-time skips can keep differing destination bytes and still delete the source, matching upstream. Removal revalidates physical identities, frozen logical times and any compared MD5. Restart and lost finish reuse persisted policy/receipts.",
+    "submission_protocol": 15,
+    "worker_feature": {
+      "header": "X-Rustclone-Default-Comparison",
+      "value": "1"
+    },
+    "compatibility": "Actual v0.22 worker cannot claim default-policy tasks; current client rejects actual v0.22 coordinator before publication. Current coordinator/worker continue legacy policies, source reservations, atomic activation and phase barriers.",
+    "validation": {
+      "main_scenarios": 60,
+      "ci_mode_scenarios": 58,
+      "additional": "Azure/GCS metadata-only writes and data GET/write denial, FTP/SFTP default time/source-retention upstream parity, crypt default behavior; new Rust queue receipt/timestamp/TOS contracts"
+    },
+    "references": [
+      "Pinned Rclone v1.76.0 fs/operations/operations.go Equal/CheckHashes and native backend SetModTime implementations",
+      "github.com/ncw/swift/v2 v2.0.5 meta.go, license retained",
+      "https://docs.cloud.google.com/storage/docs/json_api/v1/objects/copy",
+      "https://docs.volcengine.com/docs/torch-object-storage/set-object-meta?lang=en",
+      "https://docs.volcengine.com/docs/torch-object-storage/notice-on-upgrading-torch-object-storage-set-object-meta-api?lang=zh"
+    ],
+    "known_limits": [
+      "No real cloud TOS/IAM account or physical multi-host execution was used.",
+      "Explicit transfer flags use their separately versioned comparison rules.",
+      "Native S3 metadata self-copy above 5 GiB currently falls back to a data transfer.",
+      "Native SFTP shell hashes remain incomplete; crypt deliberately reports no hashes even with no_data_encryption, matching pinned upstream.",
+      "All providers/metadata fields, filesystem precision probing, error/exit-code parity and non-MD5 common hashes are incomplete.",
+      "Native S3/GCS server-side copy, rename, ACL/retention/encryption and billing semantics are not fully equivalent for all providers; no storage-side fencing.",
+      "Default transfer mtime rules are versioned separately from existing explicit comparison flags.",
+      "Generic DAV/FTP variants and full upstream directory-list timestamp/hash caching remain incomplete.",
+      "Check/dry-run and hash listing may materialize complete plans; migration commands use bounded streaming coordinators by default."
+    ]
+  },
+  "native_hash_commands": {
+    "status": "native subset, not complete command/backend parity",
+    "commands": [
+      "hashsum",
+      "md5sum",
+      "sha1sum",
+      "lsjson --hash/--hash-type",
+      "checksum",
+      "check --checkfile",
+      "hashsum/md5sum/sha1sum --checkfile",
+      "submit --mode check --checkfile"
+    ],
+    "algorithms": [
+      "md5",
+      "sha1",
+      "whirlpool",
+      "crc32",
+      "sha256",
+      "sha512",
+      "blake3",
+      "xxh3",
+      "xxh128",
+      "crc32c",
+      "dropbox",
+      "hidrive",
+      "mailru",
+      "quickxor"
+    ],
+    "hashsum_options": [
+      "--download",
+      "--base64",
+      "--output-file",
+      "--checkfile/-C",
+      "--checkers",
+      "--transfers",
+      "optional path/hyphen stdin"
+    ],
+    "selection": "Default hash commands request backend-provided hashes; unsupported algorithms fail per object and continue others without downloading. Individually unavailable MD5 prints a width-padded empty value. --download streams content for any of the 14 algorithms.",
+    "native_backends": "Local supports all 14 by reading file data. S3/TOS/Azure/GCS expose MD5 through the existing versioned metadata readers. Generic WebDAV/FTP/crypt have no native hashes; SFTP shell and disable-hash options remain incomplete. Other provider hashes are not invented by downloading.",
+    "json": "Default --hash requests backend-supported hashes; explicit --hash-type selects algorithms. Empty, unsupported and failed hashes are omitted, matching pinned JSON behavior. Local JSON computes all requested hashes in one snapshot-checked streaming read. Local unreadable hash fields do not suppress other objects or the metadata listing.",
+    "streaming": "Only algorithm state is retained: Dropbox 4 MiB chunk hash state; HiDrive one 4096-byte block plus logarithmic hierarchy accumulators; Mailru first 20 bytes and SHA1; QuickXor 160-bit accumulator and length. Object lists themselves remain materialized.",
+    "output": "lowercase hex or padded URL-safe Base64; algorithm-specific widths; output-file truncation and clean stdout; stdin omitted/hyphen streams; hash checkfile aliases share SUM parsing and output combined classifications by default, ignoring output-file/base64 in check mode",
+    "sum": "All 14 algorithms work on local targets or with --download; supported native cloud stored MD5 retains existing behavior. Expected values are frozen into tasks and never reread from SUM inputs by workers.",
+    "distributed": {
+      "submission_protocol": 16,
+      "worker_feature": {
+        "header": "X-Rustclone-Extended-Hashes",
+        "value": "1"
+      },
+      "scope": "11 algorithms beyond MD5/SHA1/SHA256 use this marker; the original three remain protocol 14",
+      "verification": "actual v0.23 worker cannot lease extended algorithms, old client/worker still complete MD5, new client rejects old coordinator before publication; deleted SUM files, coordinator restart, two workers, reports and malformed raw protocol requests verified",
+      "previous_binary": {
+        "version": "0.23.0",
+        "sha256": "2b3303ea6eb353dca629a2be964cbfff8be5c997a1012b56273a306fa60b8951"
+      }
+    },
+    "validation": {
+      "main_scenarios": 179,
+      "ci_mode_scenarios": 176,
+      "additional": "24 Azure/GCS and 15 S3 hash/JSON metadata-read scenarios; data GET denial distinguishes stored hashes from downloads",
+      "algorithm_scope": "23 boundary sizes plus raw Unicode/space names across all algorithms; stdin/encoding/output parity; 256 MiB HiDrive hierarchy boundaries; unreadable local file behavior"
+    },
+    "crypt_correction": "Pinned crypt Fs.Hashes and Object.Hash always report no hashes, including no_data_encryption=true. A passthrough implementation would diverge from v1.76.0; no passthrough is a deliberate parity choice, not a missing feature.",
+    "references": [
+      "Pinned Rclone v1.76.0 fs/hash/hash.go, fs/operations/operations.go HashSum/HashLister/HashSumStream, cmd/hashsum/hashsum.go and backend/crypt/crypt.go",
+      "Pinned Dropbox/HiDrive/Mailru/QuickXor algorithm implementations; notices retained in THIRD_PARTY_NOTICES.md",
+      "Rust dependency versions and checksums: Cargo.lock"
+    ],
+    "known_limits": [
+      "Real cloud accounts and physical multi-host deployment remain unverified.",
+      "Hash listing materializes object lists; it is not the bounded distributed manifest path.",
+      "Backend-specific non-MD5 hashes and SFTP shell/disable-hash behavior remain incomplete.",
+      "The special none hash sentinel, interactive terminal hyphen behavior and exact logging/exit codes are not fully reproduced.",
+      "Native concurrency is bounded to 1..=256, not every upstream concurrency configuration.",
+      "All control-character filename encodings, exact stderr/statistics/exit codes and provider-specific hash variants are incomplete."
+    ]
+  },
+  "native_obs": {
+    "status": "native S3-V4 compatibility subset; real OBS account not yet validated",
+    "configuration": [
+      "TOML remotes kind=obs",
+      "INI type=s3 provider=HuaweiOBS",
+      "AK/SK and optional session token",
+      "explicit base endpoint or https://obs.<region>.myhuaweicloud.com"
+    ],
+    "protocol": "AWS V4 signer with UNSIGNED-PAYLOAD; ListObjects V1 with pagination and optional encoding-type=url decoding; reject objects outside prefix and nonadvancing markers; use strict %20 query encoding for spaces in markers",
+    "operations": [
+      "read/HEAD/range",
+      "upload and multipart upload",
+      "delete",
+      "copy/time metadata",
+      "list/lsf/lsjson",
+      "copy/move/sync/check",
+      "existing MD5 comparison and download verification"
+    ],
+    "distributed": {
+      "submission_protocol": 17,
+      "worker_header": "X-Rustclone-Obs: 1",
+      "old_worker": "actual v0.24 worker with identical configuration cannot lease OBS tasks; persisted attempts remain zero",
+      "old_coordinator": "client rejects before job creation",
+      "previous_binary": {
+        "version": "0.24.0",
+        "sha256": "0a19c66f6277f5a9a548b009d7fb3d82b400da36c28806a46f1ddf9a00ad0c35"
+      }
+    },
+    "validation": "independent Botocore HMAC verifier rejects signed-payload mode and V2 listings; Moto storage; large distributed multipart bytes; temporary token; encoded keys and fallback markers; two worker recovery",
+    "reference": "https://support.huaweicloud.com/obs_faq/obs_faq_0274.html",
+    "known_limits": [
+      "Real OBS/PFS accounts, full permissions/encryption/vendor extensions are not validated",
+      "MD5 follows existing S3 rules; provider CRC64 is not implemented as MD5",
+      "Shared multipart engine is used; OBS-specific interrupted multipart recovery is not separately tested against a real cloud"
+    ]
+  },
+  "bucket_inventory": {
+    "status": "native common CSV/CSV.gz inventory subset",
+    "providers": [
+      "AWS S3",
+      "Alibaba OSS",
+      "Tencent COS",
+      "Baidu BOS",
+      "Huawei OBS",
+      "Volcengine TOS"
+    ],
+    "input": [
+      "--inventory-manifest configured-remote:path/to/manifest.json or local path",
+      "optional --inventory-root for report references"
+    ],
+    "manifest_fields": [
+      "fileFormat",
+      "fileSchema",
+      "sourceBucket/sourceAppid",
+      "destinationBucket/destinationAppid",
+      "files.key/Key",
+      "files.size/Size",
+      "MD5checksum/md5Checksum/md5checksum/MD5Checksum",
+      "inventoriedRecord/InventoriedRecord"
+    ],
+    "selection": "Decode Key/ObjKey/ObjectKey once; normalize Bucket/BucketName and COS Appid; skip old versions/delete markers/directory markers, reject explicit versions lacking IsLatest; apply prefix and filters before current-object HEAD snapshots",
+    "reference_resolution": "Configured remote reports are bucket-root-relative; local reports default to Manifest parent; explicit inventory-root overrides. Exact report names win, then URL-decoded fallback allows exported OBS reports without corrupting literal percent names.",
+    "validation": "Verify optional sibling manifest.checksum, compressed report MD5/size and row count; validate bucket, row shape, paths and optional object size/ETag/version against current HEAD. Missing hashes do not invent MD5; ordinary transfer verification remains in effect.",
+    "planning": {
+      "source_list_required": false,
+      "per_object_head": true,
+      "head_parallelism": 1,
+      "batch_objects": 128,
+      "parser_channel_rows": 128,
+      "report_spool": "temporary disk; gzip streamed into CSV parser after raw-byte verification",
+      "manifest_limit_bytes": 67108864,
+      "activation": "default streaming tasks while reports are parsed; --atomic-scan verifies the complete inventory before publication"
+    },
+    "provenance": [
+      "Manifest location and SHA256",
+      "report_files",
+      "rows",
+      "selected",
+      "skipped"
+    ],
+    "commands": [
+      "copy",
+      "move",
+      "sync",
+      "check",
+      "submit --mode copy/move/sync/check"
+    ],
+    "sync_semantics": "Filtered inventory is the source set; unlisted target objects can be deleted after successful copy phase",
+    "distributed": {
+      "submission_protocol": 17,
+      "worker": "coordinator freezes ordinary tasks; no inventory parser needed on workers; OBS tasks require the independent OBS feature",
+      "recovery": "published task survives deleted Manifest/reports and coordinator restart; two workers verified",
+      "legacy": "actual v0.24 worker can complete frozen local inventory tasks with matching configuration",
+      "streaming_submission_protocol": 19
+    },
+    "known_limits": [
+      "CSV/CSV.gz inventories only; Parquet/ORC are rejected explicitly.",
+      "Historical versions and delete markers are skipped; migration uses current latest objects and rejects stale size/ETag/version values.",
+      "Inventory planning performs per-object HEAD for current snapshots; source LIST is not required.",
+      "Source account/endpoint and destination remain explicit configuration; Manifest references select files within the inventory bucket.",
+      "No historical-version restore, signed HTTP Manifest URLs or exhaustive vendor schema variants",
+      "Manifest and a CSV record occupy memory; reports consume temporary disk; check/dry-run plans still materialize all tasks",
+      "Current HEAD is performed sequentially for each selected object; there is no inventory-only trust/skip-HEAD mode",
+      "Inventory and directory streaming use bounded fixtures, not a production inventory throughput measurement; the existing 200000-row fixture covers ordinary atomic planning"
+    ],
+    "references": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-inventory-location.html",
+      "https://www.alibabacloud.com/help/en/oss/user-guide/bucket-inventory",
+      "https://cloud.tencent.cn/document/product/436/33703",
+      "https://cloud.baidu.com/doc/BOS/s/7keb5k2xg",
+      "https://support.huaweicloud.com/intl/zh-cn/usermanual-obs/obs_03_0084.html",
+      "https://docs.volcengine.com/docs/torch-object-storage/bucket-inventory?lang=zh"
+    ]
+  },
+  "native_filecopy": {
+    "status": "native complete-file task parallelism and rsync-style filesystem naming subset; not complete rsync/fpsync parity",
+    "commands": [
+      "filecopy SOURCE DESTINATION --jobs/-n N [--db PATH]",
+      "filecopy --resume JOB_ID --db PATH [--jobs N]",
+      "filecopy-submit SOURCE DESTINATION --coordinator URL",
+      "existing worker --transfers N and status/retry/cancel management"
+    ],
+    "paths": "A regular-file source targets its original basename when destination is an existing directory or has trailing slash, otherwise destination is an explicit filename. Directory source with trailing slash copies contents; without trailing slash copies the source directory name into destination. Legacy copy/copyto naming is unchanged.",
+    "reference": {
+      "rsync": [
+        "rsync  version 3.4.1  protocol version 32",
+        "Copyright (C) 1996-2025 by Andrew Tridgell, Wayne Davison, and others."
+      ],
+      "archive": "https://download.samba.org/pub/rsync/src/rsync-3.4.1.tar.gz",
+      "archive_sha256": "2924bcb3a1ed8b551fc101f740b9f0fe0a202b115027647cf69850d65fd88c52",
+      "binary_sha256": "c1a4a7a68fa92179dc4068936421dedb6b6445b7d28fbc72aaf5e9402cd0c79a",
+      "scope": "GNU rsync 3.4.1 built locally from publisher HTTPS release archive for path/byte comparison; not bundled or used by native runtime. Release signature was not independently verified."
+    },
+    "parallelism": {
+      "unit": "complete file; no within-file partitioning",
+      "local_jobs": "1..=256",
+      "distributed": "--processes starts real OS worker processes, each with --transfers slots; per-job live cap applies across all nodes/processes; otherwise existing bounded partitions remain available",
+      "observed": "local jobs=4 creates genuinely concurrent temporary outputs (peak 4) and bounded live leases (peak 4); completed resume preserves destination inodes"
+    },
+    "partition": {
+      "max_files": "1..=128, default 128",
+      "max_bytes": "1..=i64::MAX bytes, default 104857600",
+      "oversized_file": "runs alone",
+      "adaptive": "claim file count is further capped by ceil((remaining pending + first file)/256) to retain independent work for other slots/nodes",
+      "claim": "one SQLite transaction, one job per group, independent per-file lease tokens and status",
+      "heartbeat": "batch renewal keeps waiting members alive, and ownership is rechecked before each remaining file starts",
+      "status": "running counts all leased members, including files waiting inside a group",
+      "enabled_when": "live runtime configuration is not enabled; live mode claims individual files"
+    },
+    "publication": "Write a unique .rustclone-file-* temporary file next to destination, compare streamed source size/SHA256 with reread temporary bytes, recheck source snapshot, preserve file permissions and modification time, sync output, atomically rename, sync parent directory, then report a validated per-file size/SHA256 receipt. Copy jobs do not remove source or destination extras.",
+    "comparison": "Existing default time/size/MD5 semantics and explicit ignore-times/ignore-existing/size-only/checksum flags remain effective. Default or weak policy skips are not full content verification and save their corresponding skip state, not invented SHA256 receipts.",
+    "persistence": "shared authenticated loopback coordinator/worker lifecycle; completed-scan jobs resume saved file results and leases; incomplete streaming scans retain done files but require a fresh submission",
+    "planning": "default streaming first-record/128-object publication; --atomic-scan retains complete-scan activation; destination listing omitted for copy-only file jobs",
+    "distributed": {
+      "submission_protocol": 18,
+      "worker_header": "X-Rustclone-File-Jobs: 1",
+      "partition_protocol": 1,
+      "claim": "/v1/claim returns the first lease plus optional prefetched members; /v1/filecopy/claim exposes the equivalent group",
+      "heartbeat": "/v1/filecopy/heartbeat accepts at most 128 task/token pairs",
+      "legacy": "Actual v0.25 Worker with matching configuration cannot claim file jobs; new client rejects actual v0.25 coordinator before creation. Ordinary tasks retain their existing protocols and response shape.",
+      "previous_binary": {
+        "version": "0.25.0",
+        "sha256": "6aadcf7e239469df59d2b097e273bf44946e121e6d8c05218c51195d31032aba"
+      },
+      "streaming_submission_protocol": 19
+    },
+    "known_limits": [
+      "Parallelism is across complete files; a single file is not split across workers.",
+      "Distributed workers must share the same source/destination paths, storage configuration and consistent inode/size/mtime metadata views.",
+      "Not rsync wire/delta protocol or complete rsync metadata, ACL, owner, hardlink, symlink and empty-directory semantics.",
+      "SIGKILL can leave uniquely named temporary files; storage-side fencing and automatic orphan retention/cleanup are not implemented.",
+      "Native default comparison can skip same-size/same-time content differences; actual transfers verify temporary SHA256 before atomic rename.",
+      "Source snapshots use inode/size/mtime identity; all nodes need consistent filesystem metadata. Mixed mounts exposing different inode identities are not adapted.",
+      "No SSH auto-launch of workers, rsync daemon/remote-shell protocol or arbitrary non-shared local disk data transport in filecopy. Configured SFTP/copy/copyto remain separate existing capabilities.",
+      "Resume does not refresh source snapshots or discover new files; changed sources need resolution or a newly submitted run after stopping/cancelling the old job.",
+      "Existing local/single-file filter limitations and all custom comparison precisions are not complete rsync semantics."
+    ],
+    "design_references": [
+      "https://github.com/martymac/fpart/blob/master/tools/fpsync",
+      "https://www.fpart.org/fpsync/",
+      "https://github.com/RsyncProject/rsync/blob/v3.4.1/receiver.c",
+      "https://github.com/RsyncProject/rsync/blob/v3.4.1/main.c",
+      "https://download.samba.org/pub/rsync/rsync.1"
+    ],
+    "implementation": "Independent Rust implementation of partition scheduling, persistence and temporary-file publication concepts; no rsync/fpsync source translated/copied, no new native runtime dependency."
+  },
+  "streaming_migrations": {
+    "submission_protocol": 19,
+    "default": "migration CLI submits scanning jobs and returns immediately; copy/move/sync/filecopy execute concurrently with enumeration",
+    "legacy": "--atomic-scan preserves complete-scan atomic publication; check/SUM remain complete-scan; raw legacy API submissions without streaming retain atomic behavior",
+    "batch": {
+      "objects": 128,
+      "ordinary_list_flush_ms": 100,
+      "first_object": "immediate task publication",
+      "list_files": "bounded 128-row parser channel, disk report spooling and per-object HEAD"
+    },
+    "destructive_barrier": "sync destination deletion and move source removal require completed source/target membership plus successful copies/checks",
+    "failure": "retain verified destination progress and done results, record scan_error, cancel unstarted tasks; unfinished source membership cannot be retried as a completed plan",
+    "restart": "completed-scan jobs retain existing lease/retry/multipart resume; unfinished scans fail at master restart and need cancellation followed by a fresh submission",
+    "not_supported": [
+      "scan cursor continuation",
+      "point-in-time bucket snapshot",
+      "multiple active masters",
+      "physical multi-host deployment validation"
+    ]
+  },
+  "live_concurrency": {
+    "configuration": "[runtime] in --runtime-config TOML or auto-watched --config *.toml",
+    "poll_ms": 500,
+    "worker_poll_ms": 500,
+    "worker_transfers": "per-process 0..=256",
+    "job_transfers": "shared per-job 0..=65536 across all processes/nodes, omission leaves no additional cap",
+    "overrides": [
+      "runtime.jobs.JOB_ID.transfers",
+      "runtime.workers.WORKER_ID.transfers; supervisor children inherit parent ID overrides"
+    ],
+    "precedence": "master named worker > local named worker > local worker default > master worker default > startup CLI",
+    "decrease": "drain active files; release valid unstarted leases; zero pauses new files",
+    "invalid_edit": "retain last valid configuration and log error",
+    "claim": "one file per lease when live reload is configured; prevents speculative prefetch from consuming job limits",
+    "fingerprint": "runtime values excluded; endpoints, credentials and frozen policies are not reloaded",
+    "legacy_master": "ordinary startup concurrency remains supported with default-empty runtime; automatic watch disabled with a log message; actual runtime values require upgraded master",
+    "process_count": "startup-only --processes 1..=64; file concurrency is dynamic"
+  },
+  "list_directory": {
+    "input": "--list-directory local-directory or configured-remote:prefix; recursive; mutually exclusive with single --inventory-manifest",
+    "formats": [
+      "raw UTF-8 newline keys",
+      "header CSV",
+      "headerless CSV with explicit --list-schema or Manifest schema",
+      "CSV.gz and gzip text",
+      "S3/OSS/COS/BOS/OBS/TOS JSON Manifest"
+    ],
+    "defaults": "auto: JSON Manifest, CSV/CSV.gz CSV, other files newline keys, checksum files skipped; text/Key-only relative, Bucket CSV and Manifest absolute bucket keys",
+    "key_controls": [
+      "--list-key-mode auto|relative|absolute",
+      "--list-raw-keys for ordinary CSV raw percent/plus keys",
+      "--list-root for Manifest report resolution"
+    ],
+    "discovery": "master reads lists and publishes object tasks; no source LIST, current-object HEAD required; headerless CSV before Manifest is deferred on disk; referenced data files and repeated object keys deduplicated",
+    "audit": "scan_inputs states, source snapshot, file SHA256 and rows; GET /v1/jobs/ID/inputs, 128-item cursor pages",
+    "execution": "real local --processes processes or multiple nodes each running worker --processes; parallelism across complete files",
+    "preview": "--dry-run reads selected list membership and materializes a plan without workers/target writes",
+    "limits": [
+      "Parquet/ORC unsupported",
+      "no input directory scan cursor recovery",
+      "per-object HEAD is sequential",
+      "master owns list parsing; worker processes execute object/file tasks",
+      "UTF-8 paths and supported provider schemas only"
+    ]
+  },
+  "background_processes": {
+    "platform": "Unix",
+    "flags": [
+      "--daemon (alias --background)",
+      "--pid-file",
+      "--log-file"
+    ],
+    "roles": [
+      "master (alias serve)",
+      "worker or multi-process worker supervisor",
+      "local migration/filecopy"
+    ],
+    "startup": "detached session, null stdin, append logs, owned PID file lock, readiness handshake; transfer/id/process bounds validated before supervisor readiness",
+    "management": [
+      "process status --pid-file PATH",
+      "process stop --pid-file PATH"
+    ],
+    "ownership": "only a locked PID file is considered running; stale unlocked PID files do not trigger a signal",
+    "children": "owned real subprocesses receive SIGTERM on stop; bounded drain then kill/reap; children detect parent death including SIGKILL",
+    "validation": "two workers with three slots each reach four active S3 GETs under shared job cap; process ownership/singleton/status/stop, invalid supervisor startup and parent-loss detection verified"
+  }
+}

@@ -1,0 +1,14 @@
+/target
+/bin
+/demo
+*.db
+*.db-shm
+*.db-wal
+.env
+
+*.coordinator.lock
+
+__pycache__/
+*.py[cod]
+*.log
+*.pid

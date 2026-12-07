@@ -1,0 +1,18 @@
+# Huawei OBS S3-V4 compatibility interface. Use a base endpoint without a bucket.
+[remotes.obs]
+kind = "obs"
+bucket = "replace-with-source-bucket"
+region = "cn-north-4"
+# Optional; defaults to https://obs.<region>.myhuaweicloud.com
+endpoint = "https://obs.cn-north-4.myhuaweicloud.com"
+access_key_env = "OBS_ACCESS_KEY_ID"
+secret_key_env = "OBS_SECRET_ACCESS_KEY"
+# session_token_env = "OBS_SESSION_TOKEN"
+
+# The inventory may live in a different bucket or account from the source.
+[remotes.inventory]
+kind = "obs"
+bucket = "replace-with-inventory-bucket"
+region = "cn-north-4"
+access_key_env = "OBS_ACCESS_KEY_ID"
+secret_key_env = "OBS_SECRET_ACCESS_KEY"

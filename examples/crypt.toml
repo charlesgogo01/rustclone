@@ -1,0 +1,13 @@
+[crypts.vault]
+remote = "/absolute/encrypted-directory"
+# Or wrap a native remote: remote = "tos:encrypted-data"
+password_env = "CRYPT_PASSWORD" # plaintext passphrase, read at runtime
+salt_env = "CRYPT_SALT" # optional second plaintext passphrase
+filename_encryption = "standard" # standard, off, obfuscate
+filename_encoding = "base32" # base32, base64, base32768
+# directory_name_encryption = false # leave directory names readable
+# suffix = ".bin" # filename_encryption=off only; "" omits the suffix
+# no_data_encryption = true # encrypt names only, store unencrypted file contents
+# strict_names = true # fail if a listed filename cannot be decrypted
+# All nodes need identical encryption keys/settings and physical remote paths.
+# Reference transport definitions in the same config when wrapping TOS/S3/etc.

@@ -1,0 +1,14 @@
+# Only [runtime] is reloaded; storage credentials and transfer rules stay fixed.
+[runtime]
+# Per worker process, 0 pauses new files; valid range 0..256.
+worker_transfers = 4
+# Per job, shared by all processes/nodes, 0 pauses; valid range 0..65536.
+job_transfers = 16
+
+# Optional overrides; replace the example ID before enabling.
+# [runtime.jobs."JOB_ID"]
+# transfers = 8
+
+# Applies to node-a and supervisor children node-a.0, node-a.1, etc.
+# [runtime.workers."node-a"]
+# transfers = 2

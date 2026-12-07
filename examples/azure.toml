@@ -1,0 +1,15 @@
+[services.blob]
+kind = "azure-blob"
+account = "youraccount"
+container = "existing-container"
+access_key_env = "AZURE_STORAGE_ACCOUNT_KEY"
+# Default endpoint: https://youraccount.blob.core.windows.net
+# For a custom service, supply a service-only endpoint without query credentials:
+# endpoint = "https://youraccount.blob.core.windows.net"
+# allow_http = true # only when an explicit HTTP development endpoint is intended
+
+# Instead of access_key_env, choose exactly one authentication mode:
+# sas_token_env = "AZURE_STORAGE_SAS_TOKEN" # query string only, optional leading ?
+# bearer_token_env = "AZURE_STORAGE_BEARER_TOKEN" # static token, no automatic refresh
+# anonymous = true # public container reads
+# Containers must already exist. Use original INI for remote:container/path syntax.

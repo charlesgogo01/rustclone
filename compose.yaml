@@ -1,0 +1,22 @@
+services:
+  coordinator:
+    build: .
+    command: ["serve", "--listen", "0.0.0.0:7878", "--db", "/state/queue.db"]
+    environment:
+      RUSTCLONE_CLUSTER_TOKEN: ${RUSTCLONE_CLUSTER_TOKEN:?Set a random token of at least 16 characters}
+    ports: ["127.0.0.1:7878:7878"]
+    volumes:
+      - queue:/state
+      - ./demo/source:/data/source:ro
+      - ./demo/destination:/data/destination
+  worker:
+    build: .
+    command: ["worker", "--coordinator", "http://coordinator:7878", "--transfers", "4"]
+    environment:
+      RUSTCLONE_CLUSTER_TOKEN: ${RUSTCLONE_CLUSTER_TOKEN:?Set a random token of at least 16 characters}
+    depends_on: [coordinator]
+    volumes:
+      - ./demo/source:/data/source:ro
+      - ./demo/destination:/data/destination
+volumes:
+  queue:

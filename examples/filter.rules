@@ -1,0 +1,5 @@
+# Rules are processed in order. First match wins.
+- *.tmp
++ /documents/**
++ /photos/**
+- **

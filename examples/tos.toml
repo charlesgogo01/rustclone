@@ -1,0 +1,17 @@
+[remotes.tos]
+kind = "tos"
+bucket = "replace-with-your-bucket"
+region = "cn-beijing"
+# Base S3 endpoint only. Rustclone adds the bucket host automatically.
+endpoint = "https://tos-s3-cn-beijing.volces.com"
+access_key_env = "TOS_ACCESS_KEY_ID"
+secret_key_env = "TOS_SECRET_ACCESS_KEY"
+# session_token_env = "TOS_SESSION_TOKEN"
+
+# Additional native S3 remote, if required:
+# [remotes.s3]
+# kind = "s3"
+# bucket = "replace-with-your-bucket"
+# region = "us-east-1"
+# access_key_env = "AWS_ACCESS_KEY_ID"
+# secret_key_env = "AWS_SECRET_ACCESS_KEY"

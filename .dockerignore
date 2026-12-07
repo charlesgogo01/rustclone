@@ -1,0 +1,6 @@
+target
+.git
+bin
+demo
+*.db*
+*.zip

@@ -1,0 +1,82 @@
+name: rustclone
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - name: Install pinned upstream reference
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 https://downloads.rclone.org/v1.76.0/SHA256SUMS -o /tmp/SHA256SUMS
+          curl --fail --location --retry 3 https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.zip -o /tmp/rclone-v1.76.0-linux-amd64.zip
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          archive=Path('/tmp/rclone-v1.76.0-linux-amd64.zip')
+          expected=next(parts[0] for line in Path('/tmp/SHA256SUMS').read_text().splitlines() if len(parts:=line.split())==2 and parts[1].lstrip('*')==archive.name)
+          assert hashlib.sha256(archive.read_bytes()).hexdigest()==expected
+          PY
+          unzip /tmp/rclone-v1.76.0-linux-amd64.zip -d /tmp/rclone-reference
+          sudo install /tmp/rclone-reference/rclone-v1.76.0-linux-amd64/rclone /usr/local/bin/rclone
+      - run: cargo test --locked --test bridge -- --ignored
+      - run: python3 scripts/native_parity.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 -m pip install 'moto[server]==5.2.5' 'boto3==1.44.9' 'wsgidav==4.4.1' 'cheroot==11.1.2' 'pyftpdlib==2.1.0' 'pyopenssl==25.3.0' 'paramiko==4.0.0' 'azure-storage-blob==12.31.1' 'google-cloud-storage==3.9.0'
+      - run: python3 scripts/e2e.py --binary target/debug/rustclone --s3
+      - run: python3 scripts/resume_e2e.py --binary target/debug/rustclone
+      - run: python3 scripts/manifest_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone --objects 200000
+      - run: python3 scripts/webdav_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/ftp_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/filter_parity.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/advanced_filter_parity.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/config_parity.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/sftp_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/move_parity.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone --s3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --prefix /tmp/rustclone-azurite --no-audit --no-fund --save-exact azurite@3.38.0
+      - run: python3 scripts/azure_e2e.py --binary target/debug/rustclone --azurite /tmp/rustclone-azurite/node_modules/.bin/azurite-blob --rclone /usr/local/bin/rclone
+      - run: python3 scripts/azure_e2e.py --binary target/debug/rustclone --azurite /tmp/rustclone-azurite/node_modules/.bin/azurite-blob --rclone /usr/local/bin/rclone --versioning
+      - name: Install independent pinned GCS fixture
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 https://github.com/fsouza/fake-gcs-server/releases/download/v1.56.1/checksums.txt -o /tmp/gcs-checksums.txt
+          curl --fail --location --retry 3 https://github.com/fsouza/fake-gcs-server/releases/download/v1.56.1/fake-gcs-server_1.56.1_Linux_amd64.tar.gz -o /tmp/fake-gcs-server_1.56.1_Linux_amd64.tar.gz
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import hashlib
+          archive=Path('/tmp/fake-gcs-server_1.56.1_Linux_amd64.tar.gz')
+          expected=next(parts[0] for line in Path('/tmp/gcs-checksums.txt').read_text().splitlines() if len(parts:=line.split())==2 and parts[1].lstrip('*')==archive.name)
+          assert hashlib.sha256(archive.read_bytes()).hexdigest()==expected
+          PYCODE
+          mkdir -p /tmp/rustclone-gcs-fixture
+          tar -xzf /tmp/fake-gcs-server_1.56.1_Linux_amd64.tar.gz -C /tmp/rustclone-gcs-fixture fake-gcs-server
+      - run: python3 scripts/gcs_e2e.py --binary target/debug/rustclone --fake-gcs-server /tmp/rustclone-gcs-fixture/fake-gcs-server --rclone /usr/local/bin/rclone
+      - run: python3 scripts/crypt_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone --s3
+      - run: python3 scripts/comparison_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone --s3
+      - run: python3 scripts/update_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone --s3
+      - run: python3 scripts/checksum_window_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone --s3
+      - run: python3 scripts/checksum_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/check_reports_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/check_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/stored_hash_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/cloud_hash_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone --azurite /tmp/rustclone-azurite/node_modules/.bin/azurite-blob --fake-gcs-server /tmp/rustclone-gcs-fixture/fake-gcs-server
+      - run: python3 scripts/default_comparison_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/hashsum_e2e.py --binary target/debug/rustclone --rclone /usr/local/bin/rclone
+      - run: python3 scripts/obs_inventory_e2e.py --binary target/debug/rustclone
+      - name: Ensure the rsync reference is available
+        run: |
+          if ! command -v rsync >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y rsync
+          fi
+      - run: python3 scripts/filecopy_e2e.py --binary target/debug/rustclone --rsync /usr/bin/rsync
+      - run: python3 scripts/streaming_runtime_e2e.py --binary target/debug/rustclone

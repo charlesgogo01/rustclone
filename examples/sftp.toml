@@ -1,0 +1,15 @@
+[services.ssh]
+kind = "sftp"
+endpoint = "sftp://ssh.example.com:22"
+username_env = "SFTP_USERNAME"
+password_env = "SFTP_PASSWORD"
+known_hosts_file = "/etc/rustclone/known_hosts"
+home_relative = true
+
+# Instead of password_env, configure a key file or an environment reference:
+# private_key_file = "/etc/rustclone/keys/backup"
+# private_key_env = "SFTP_PRIVATE_KEY_PEM"
+# key_passphrase_env = "SFTP_KEY_PASSPHRASE"
+# Use exactly one of private_key_file and private_key_env.
+# Instead of known_hosts_file, host_keys may pin verified OpenSSH public keys.
+# No automatic trust or certificate-authority support is enabled.

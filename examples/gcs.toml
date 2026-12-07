@@ -1,0 +1,15 @@
+[services.gcs]
+kind = "gcs"
+bucket = "existing-bucket"
+service_account_file = "/absolute/path/service-account.json"
+# Default endpoint: https://storage.googleapis.com
+# Select exactly one authentication mode. Alternatives to service_account_file:
+# service_account_env = "GCS_SERVICE_ACCOUNT_JSON" # complete JSON, loaded at runtime
+# bearer_token_env = "GCS_ACCESS_TOKEN" # static token; no automatic refresh
+# anonymous = true # public objects; no implicit environment credentials
+# bucket_policy_only = true # omit object ACL on uniform-access buckets
+# object_acl = "private" # Rclone default; omitted when bucket_policy_only=true
+# storage_class = "NEARLINE" # optional supported upload storage class
+# endpoint = "https://storage.googleapis.com" # service origin, no /storage/v1
+# allow_http = true # only for explicit HTTP development endpoints
+# Buckets must already exist. Original INI supports remote:bucket/prefix syntax.

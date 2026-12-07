@@ -1,0 +1,9 @@
+[services.ftp]
+kind = "ftp"
+# Explicit FTP over TLS (AUTH TLS), default port 21; certificates are verified.
+endpoint = "ftps://ftp.example.com:21/backups"
+username_env = "FTP_USERNAME"
+password_env = "FTP_PASSWORD"
+# Plain FTP requires both ftp:// and explicit opt-in:
+# endpoint = "ftp://ftp.example.com:21/backups"
+# allow_plaintext = true

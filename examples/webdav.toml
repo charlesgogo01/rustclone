@@ -1,0 +1,9 @@
+[services.dav]
+kind = "webdav"
+endpoint = "https://dav.example.com/dav"
+username_env = "WEBDAV_USERNAME"
+password_env = "WEBDAV_PASSWORD"
+# For Bearer authentication, remove username_env and password_env, then use:
+# bearer_token_env = "WEBDAV_BEARER_TOKEN"
+# Plain HTTP is disabled by default. Development servers may explicitly set:
+# allow_http = true
