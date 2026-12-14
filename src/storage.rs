@@ -15,6 +15,8 @@ use std::{
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(skip)]
+    pub governor: crate::adaptive::Governor,
     #[serde(default, skip_serializing)]
     pub runtime: crate::live::Settings,
     #[serde(skip)]
@@ -23,6 +25,12 @@ pub struct Config {
     pub invocation_file: Option<PathBuf>,
     #[serde(skip)]
     pub streaming: bool,
+    #[serde(skip)]
+    pub stream_local_walk: bool,
+    #[serde(skip)]
+    pub strict_fencing: bool,
+    #[serde(skip)]
+    pub resume_scans: bool,
     #[serde(skip)]
     pub list_directory: Option<crate::listdir::Spec>,
     #[serde(skip)]
@@ -401,6 +409,9 @@ impl Config {
             });
         }
         let path = PathBuf::from(input);
+        // lstat("link/") follows the link. Inspect the named directory before
+        // canonicalizing it, including paths ending in a slash or "/.".
+        reject_link(&path.components().collect::<PathBuf>())?;
         let root = if create {
             canonical_future(&std::path::absolute(&path)?)?
         } else {
@@ -412,7 +423,9 @@ impl Config {
                 root.is_dir(),
                 "native endpoints must be directories; use compat for file-to-file commands"
             );
-            reject_symlinks(&root)?;
+            if !self.stream_local_walk {
+                reject_symlinks(&root)?;
+            }
         }
         Ok(Endpoint {
             remote: None,
@@ -521,7 +534,7 @@ impl Config {
             builder = builder.with_unsigned_payload(true);
         }
         Ok(builder
-            .with_http_connector(crate::cloud_hash::S3Connector)
+            .with_http_connector(crate::cloud_hash::S3Connector(self.governor.clone()))
             .build()?)
     }
     pub fn store(&self, ep: &Endpoint) -> Result<Arc<dyn ObjectStore>> {
@@ -579,6 +592,34 @@ impl Config {
             crate::crypt::scopes(self, endpoint)?
                 .into_iter()
                 .map(|ep| {
+                    if let Some(bridge) = ep.remote.as_ref().and_then(|n| self.bridges.get(n)) {
+                        let full = crate::bridge::join(&bridge.path, &ep.root);
+                        if crate::source::is_remote(&full) {
+                            let (remote, path) =
+                                full.split_once(':').context("invalid bridge path")?;
+                            let normalized = Path::new(path).components().collect::<PathBuf>();
+                            ensure!(
+                                !normalized
+                                    .components()
+                                    .any(|p| p == std::path::Component::ParentDir),
+                                "ambiguous bridge base path"
+                            );
+                            let identity = format!("bridge:{remote}");
+                            return Ok((
+                                identity,
+                                normalized
+                                    .to_str()
+                                    .context("non-UTF8 bridge root")?
+                                    .trim_matches('/')
+                                    .to_owned(),
+                            ));
+                        }
+                        let local = canonical_future(&std::path::absolute(full)?)?;
+                        return Ok((
+                            "local".to_owned(),
+                            local.to_str().context("non-UTF8 bridge root")?.to_owned(),
+                        ));
+                    }
                     let identity = self.identity(&ep)?;
                     let root = match ep.remote.as_ref().and_then(|n| self.service(n)) {
                         Some(service) => service.scope_root(&ep.root)?,
@@ -590,11 +631,17 @@ impl Config {
         };
         let left = roots(a)?;
         let right = roots(b)?;
-        Ok(left.iter().any(|(id, root)| {
-            right
-                .iter()
-                .any(|(other, path)| id == other && overlaps(root, path))
-        }))
+        for (id, root) in &left {
+            for (other, path) in &right {
+                if id == other
+                    && (overlaps(root, path)
+                        || id == "local" && crate::local_names::overlap(root, path)?)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -613,17 +660,23 @@ pub fn validate_local_key(ep: &Endpoint, key: &str) -> Result<()> {
     }
     let mut path = PathBuf::from(&ep.root);
     ensure!(path.is_absolute(), "local endpoint must be absolute");
+    reject_link(&path)?;
     for part in key.split('/') {
         path.push(part);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) => ensure!(
-                !meta.file_type().is_symlink(),
-                "symlink in object path: {}",
-                path.display()
-            ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
-        }
+        reject_link(&path)?;
+    }
+    Ok(())
+}
+
+fn reject_link(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => ensure!(
+            !meta.file_type().is_symlink(),
+            "symlink in object path: {}",
+            path.display()
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
     }
     Ok(())
 }

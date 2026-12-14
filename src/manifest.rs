@@ -25,11 +25,12 @@ pub struct Submitted {
 
 pub async fn submit(
     queue: Arc<Queue>,
-    config: Config,
+    mut config: Config,
     source: &str,
     destination: &str,
     mode: Mode,
 ) -> Result<Submitted> {
+    config.governor = queue.governor.clone();
     if config.inventory.is_some() {
         return crate::inventory::submit(queue, config, source, destination, mode).await;
     }
@@ -57,20 +58,23 @@ pub(crate) async fn scan(
     let result: Result<()> = async {
         let via_bridge = config.is_bridge(&selected.endpoint) || config.is_bridge(&target.endpoint);
         for (is_source, selection) in [(true, &selected), (false, &target)] {
-            if !is_source && config.transfer.file_jobs.is_some() {
+            if !is_source && !matches!(mode, Mode::Sync | Mode::Check) {
                 continue;
             }
             let mut listing = objects(&config, selection, via_bridge, !is_source).await?;
             let mut batch = Vec::with_capacity(BATCH);
-            let mut flush=tokio::time::interval(std::time::Duration::from_millis(100));flush.tick().await;
+            let mut flush = tokio::time::interval(std::time::Duration::from_millis(100));
+            flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            flush.tick().await;
             loop {
-                let next=tokio::select! {
-                    item=listing.try_next()=>item?,
-                    _=flush.tick(),if config.streaming&&!batch.is_empty()=>{
-                        planning.append(is_source,std::mem::replace(&mut batch,Vec::with_capacity(BATCH))).await?;continue;
+                let next = tokio::select! {
+                    item = listing.try_next() => item?,
+                    _ = flush.tick(), if config.streaming && !batch.is_empty() => {
+                        planning.append(is_source, std::mem::replace(&mut batch, Vec::with_capacity(BATCH))).await?;
+                        continue;
                     }
                 };
-                let Some(object)=next else {break;};
+                let Some(object) = next else { break };
                 let include = if !is_source && selected.file.is_some() {
                     true
                 } else if !is_source && mode == Mode::Sync && config.filter.spec().delete_excluded {
@@ -79,9 +83,13 @@ pub(crate) async fn scan(
                     crate::modtime::selected(&config, &selection.endpoint, &object).await?
                 };
                 if include {
+                    if is_source {
+                        validate_source_name(&config, &selection.endpoint, via_bridge, &object.key)?;
+                    }
                     batch.push(object);
                 }
-                if batch.len() == BATCH || config.streaming && is_source && planning.source_count()==0 && !batch.is_empty() {
+                let first = config.streaming && is_source && planning.source_count() == 0 && !batch.is_empty();
+                if batch.len() == BATCH || first {
                     planning
                         .append(
                             is_source,
@@ -114,22 +122,35 @@ pub(crate) async fn start(
     destination: &str,
     mode: Mode,
 ) -> Result<(Submitted, tokio::task::JoinHandle<()>)> {
-    config.streaming = true;
+    config.governor = queue.governor.clone();
+    config.stream_local_walk = true;
     let (header, selected, target) =
         crate::engine::prepare(&config, source, destination, mode).await?;
     let planning = queue.begin_planning(&config, header).await?;
     let submitted = planning.submitted();
-    let task = tokio::spawn(async move {
+    let task = launch(planning, config, selected, target, mode);
+    Ok((submitted, task))
+}
+
+pub(crate) fn launch(
+    planning: crate::queue::Planning,
+    config: Config,
+    selected: Selection,
+    target: Selection,
+    mode: Mode,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         let result = if config.list_directory.is_some() {
             crate::listdir::scan(planning, config, selected, target, mode).await
+        } else if planning.resumable {
+            crate::resume::bucket(planning, config, selected).await
         } else {
             scan(planning, config, selected, target, mode).await
         };
         if let Err(error) = result {
             eprintln!("streaming scan failed: {error:#}");
         }
-    });
-    Ok((submitted, task))
+    })
 }
 
 pub(crate) async fn objects(
@@ -150,6 +171,16 @@ pub(crate) async fn objects(
         && !std::path::Path::new(&selection.endpoint.root).exists()
     {
         return Ok(stream::empty().boxed());
+    }
+    if (config.stream_local_walk || (!via_bridge && !allow_missing))
+        && selection.endpoint.remote.is_none()
+    {
+        return Ok(local_files(
+            config.clone(),
+            selection.endpoint.clone(),
+            via_bridge,
+            allow_missing,
+        ));
     }
     if via_bridge {
         return crate::bridge::stream_list(config, &selection.endpoint, allow_missing);
@@ -191,6 +222,90 @@ pub(crate) async fn objects(
         },
     )
     .boxed())
+}
+
+// object_store's local backend treats name#digits as temporary writes.
+// A source with that spelling must not silently disappear from a sync.
+fn reserved_name(key: &str) -> bool {
+    key.rsplit('/')
+        .next()
+        .and_then(|name| name.split_once('#'))
+        .is_some_and(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub(crate) fn validate_source_name(
+    config: &Config,
+    endpoint: &Endpoint,
+    bridge: bool,
+    key: &str,
+) -> Result<()> {
+    anyhow::ensure!(
+        endpoint.remote.is_some()
+            || bridge
+            || config.transfer.file_jobs.is_some()
+            || !reserved_name(key),
+        "reserved local source filename {key}: use filecopy for filesystem copies or exclude this name"
+    );
+    Ok(())
+}
+
+// Walk on the blocking pool. A bounded channel allows the first file to be
+// leased while later directories are still unopened. Never follow a symlink.
+fn local_files(
+    config: Config,
+    endpoint: Endpoint,
+    bridge: bool,
+    destination: bool,
+) -> BoxStream<'static, Result<Snapshot>> {
+    let (tx, rx) = tokio::sync::mpsc::channel(BATCH);
+    let root = std::path::PathBuf::from(&endpoint.root);
+    let native_store = !bridge && config.transfer.file_jobs.is_none();
+    let walker = tokio::task::spawn_blocking(move || -> Result<()> {
+        for item in walkdir::WalkDir::new(&root)
+            .follow_root_links(false)
+            .follow_links(false)
+        {
+            let entry = item?;
+            anyhow::ensure!(
+                !entry.file_type().is_symlink(),
+                "symlinks require compat mode: {}",
+                entry.path().display()
+            );
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let key = entry
+                .path()
+                .strip_prefix(&root)?
+                .to_str()
+                .context("non-UTF8 local key")?;
+            #[cfg(windows)]
+            let key = &key.replace('\\', "/");
+            storage::validate_key(key, false)?;
+            if destination && native_store && reserved_name(key) {
+                continue;
+            }
+            if tx.blocking_send(key.to_owned()).is_err() {
+                break;
+            }
+        }
+        Ok(())
+    });
+    stream::try_unfold(
+        (rx, walker, config, endpoint),
+        move |(mut rx, walker, config, ep)| async move {
+            if let Some(key) = rx.recv().await {
+                let item = crate::source::stat(&config, &ep, &key, bridge)
+                    .await?
+                    .context("file disappeared during scan")?;
+                Ok(Some((item, (rx, walker, config, ep))))
+            } else {
+                walker.await??;
+                Ok(None)
+            }
+        },
+    )
+    .boxed()
 }
 
 /// Directory protocols materialize one directory response, not the whole tree.

@@ -103,10 +103,10 @@ impl Spec {
     }
 }
 fn schema_columns(value: &str) -> Result<Vec<String>> {
-    let columns = value
-        .split(',')
-        .map(|v| inv::column(v.trim()))
-        .collect::<Vec<_>>();
+    schema_fields(value.split(','))
+}
+fn schema_fields<'a>(fields: impl Iterator<Item = &'a str>) -> Result<Vec<String>> {
+    let columns = fields.map(|v| inv::column(v.trim())).collect::<Vec<_>>();
     let mut unique = std::collections::HashSet::new();
     ensure!(
         columns.iter().filter(|v| *v == "key").count() == 1
@@ -139,16 +139,14 @@ struct ReportOptions {
     records: Option<serde_json::Value>,
     defer_headerless: bool,
 }
-#[allow(clippy::too_many_arguments)]
 async fn consume(
     planning: &mut Planning,
-    config: &Config,
     controls: &Config,
-    source: &Selection,
+    selector: &inv::RowSelector<'_>,
     spec: &Spec,
     file: InputFile,
     options: ReportOptions,
-) -> Result<bool> {
+) -> Result<u64> {
     let id = token(controls, &file)?;
     let job = planning.job_id().to_owned();
     let queue = planning.queue();
@@ -189,9 +187,8 @@ async fn consume(
             .records()
             .next()
             .transpose()?
-            .context("CSV input has no header; provide --list-schema")?;
-        let raw = header.iter().collect::<Vec<_>>().join(",");
-        match schema_columns(&raw) {
+            .context("CSV input has no header; provide --list-schema");
+        match header.and_then(|fields| schema_fields(fields.iter())) {
             Ok(columns) => {
                 schema = Some(columns);
                 has_header = true;
@@ -205,7 +202,7 @@ async fn consume(
                     Some(&serde_json::to_string(&file)?),
                     0,
                 )?;
-                return Ok(false);
+                return Ok(0);
             }
             Err(error) => {
                 return Err(error.context(
@@ -227,13 +224,30 @@ async fn consume(
                         .is_some_and(|s| !s.iter().any(|c| c == "bucket"))
         }
     };
-    let (tx, mut rx) = tokio::sync::mpsc::channel(128);
+    // Bind the cursor to both file contents and decoding rules. Replay CSV
+    // records, not physical lines (quoted fields can have embedded newlines).
+    let identity = hex::encode(Sha256::digest(serde_json::to_vec(&(
+        &sha256,
+        &schema,
+        relative,
+        options.text,
+        &options.declared,
+        &options.appid,
+    ))?));
+    let mut position = crate::resume::ReportPosition::load(planning, &id, &identity)?;
+    let skip = usize::try_from(position.rows)?;
+    if let Some(audit) = planning.header.inventory.as_mut() {
+        audit.rows += position.rows;
+        audit.selected += position.selected;
+        audit.skipped += position.rows - position.selected;
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel(128);
     let text = options.text;
-    let raw_keys = spec.raw_keys && options.declared.is_none();
+    let raw_keys = spec.raw_keys && spec.format != "manifest";
     let input = reader(bytes, &file.object.key)?;
     let parser = tokio::task::spawn_blocking(move || -> Result<()> {
         if text {
-            for line in std::io::BufReader::new(input).lines() {
+            for line in std::io::BufReader::new(input).lines().skip(skip) {
                 let row = line.map_err(anyhow::Error::from).map(|key| inv::Row {
                     bucket: None,
                     appid: None,
@@ -254,24 +268,10 @@ async fn consume(
                 .has_headers(has_header)
                 .flexible(false)
                 .from_reader(input);
-            for record in csv.records() {
-                let row = record.map_err(anyhow::Error::from).and_then(|r| {
-                    let r = if raw_keys {
-                        r.iter()
-                            .enumerate()
-                            .map(|(i, value)| {
-                                if schema[i] == "key" {
-                                    value.replace('%', "%25").replace('+', "%2B")
-                                } else {
-                                    value.to_owned()
-                                }
-                            })
-                            .collect::<csv::StringRecord>()
-                    } else {
-                        r
-                    };
-                    inv::parse_row(&r, &schema)
-                });
+            for record in csv.records().skip(skip) {
+                let row = record
+                    .map_err(anyhow::Error::from)
+                    .and_then(|r| inv::parse_csv_row(&r, &schema, raw_keys));
                 let failed = row.is_err();
                 if tx.blocking_send(row).is_err() || failed {
                     return Ok(());
@@ -280,31 +280,36 @@ async fn consume(
         }
         Ok(())
     });
-    let mut rows = 0u64;
+    let mut rows = position.rows;
     let mut batch = Vec::with_capacity(128);
     let parsed: Result<()> = async {
-        while let Some(row) = rx.recv().await {
-            let mut row = row?;
+        let mut selected = selector.rows(rx, inv::RowOptions {
+            declared: options.declared.as_deref(),
+            appid: options.appid.as_deref(),
+            relative,
+            standalone: spec.format != "manifest",
+            text,
+        });
+        let mut flush = tokio::time::interval(std::time::Duration::from_millis(100));
+        flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        flush.tick().await;
+        loop {
+            let item = tokio::select! {
+                item = selected.try_next() => item?,
+                _ = flush.tick(), if !batch.is_empty() => {
+                    planning.append_unique(std::mem::replace(&mut batch, Vec::with_capacity(128))).await?;
+                    position.rows=rows;
+                    position.save(planning,&id)?;
+                    continue;
+                }
+            };
+            let Some(item) = item else {break};
             rows += 1;
             if let Some(audit) = planning.header.inventory.as_mut() {
                 audit.rows += 1;
             }
-            if text && row.key.is_empty() {
-                continue;
-            }
-            if row.bucket.is_none() && options.declared.is_none() {
-                row.bucket = inv::source_bucket(config, &source.endpoint);
-            }
-            if let Some(object) = inv::selected_object(
-                config,
-                source,
-                row,
-                options.declared.as_deref(),
-                options.appid.as_deref(),
-                relative,
-            )
-            .await?
-            {
+            if let Some(object) = item {
+                position.selected+=1;
                 if let Some(audit) = planning.header.inventory.as_mut() {
                     audit.selected += 1;
                 }
@@ -313,6 +318,8 @@ async fn consume(
                     planning
                         .append_unique(std::mem::replace(&mut batch, Vec::with_capacity(128)))
                         .await?;
+                    position.rows=rows;
+                    position.save(planning,&id)?;
                 }
             } else if let Some(audit) = planning.header.inventory.as_mut() {
                 audit.skipped += 1;
@@ -321,6 +328,8 @@ async fn consume(
         if !batch.is_empty() {
             planning.append_unique(batch).await?;
         }
+        position.rows=rows;
+        position.save(planning,&id)?;
         if let Some(expected) = &options.records {
             ensure!(
                 inv::number(expected)? == rows,
@@ -330,7 +339,6 @@ async fn consume(
         Ok(())
     }
     .await;
-    drop(rx);
     parser.await??;
     if let Err(error) = parsed {
         queue.input(&job, &id, "failed", None, rows)?;
@@ -345,13 +353,12 @@ async fn consume(
         )?),
         rows,
     )?;
-    Ok(true)
+    Ok(rows)
 }
 async fn manifest(
     planning: &mut Planning,
-    config: &Config,
     controls: &Config,
-    source: &Selection,
+    selector: &inv::RowSelector<'_>,
     spec: &Spec,
     file: InputFile,
 ) -> Result<()> {
@@ -372,34 +379,16 @@ async fn manifest(
         Some(64 * 1024 * 1024),
     )
     .await?;
+    crate::resume::ReportPosition::load(planning, &id, &sha256)?;
     let manifest: inv::Manifest =
         serde_json::from_reader(&mut bytes).context("invalid list-directory Manifest")?;
     ensure!(
         manifest.file_format.eq_ignore_ascii_case("CSV"),
         "Manifest requires CSV/CSV.gz; Parquet/ORC are unsupported"
     );
+    let mut identified = selector.source_identified(&manifest)?;
     let schema = schema_columns(&manifest.file_schema)?;
-    if let Some(stem) = file.object.key.strip_suffix(".json") {
-        let key = format!("{stem}.checksum");
-        if source::stat(
-            controls,
-            &file.endpoint,
-            &key,
-            controls.is_bridge(&file.endpoint),
-        )
-        .await?
-        .is_some()
-        {
-            let (mut checksum, _, _, _) =
-                inv::fetch(controls, &file.endpoint, &key, Some(4096)).await?;
-            let mut text = String::new();
-            checksum.read_to_string(&mut text)?;
-            ensure!(
-                text.trim().eq_ignore_ascii_case(&md5),
-                "Manifest checksum mismatch"
-            );
-        }
-    }
+    inv::verify_sidecar(controls, &file.endpoint, &file.object.key, &md5).await?;
     let mut report_endpoint = file.endpoint.clone();
     if let Some(root) = &spec.root {
         report_endpoint = controls.endpoint(root, false)?;
@@ -425,6 +414,7 @@ async fn manifest(
             "Manifest inventory bucket differs from input location"
         );
     }
+    inv::protect_manifest(controls, &planning.header, &manifest, &report_endpoint)?;
     if let Some(location) = &spec.manifest_source {
         planning.header.inventory = Some(inv::Receipt {
             manifest: location.clone(),
@@ -455,11 +445,11 @@ async fn manifest(
         queue.referenced(&job, &report_id, true)?;
         let mut absolute = spec.clone();
         absolute.key_mode = "absolute".into();
-        consume(
+        absolute.format = "manifest".into();
+        let rows = consume(
             planning,
-            config,
             controls,
-            source,
+            selector,
             &absolute,
             report_file,
             ReportOptions {
@@ -474,7 +464,12 @@ async fn manifest(
             },
         )
         .await?;
+        identified |= rows > 0;
     }
+    ensure!(
+        identified,
+        "empty inventory does not identify its source bucket"
+    );
     queue.input(
         &job,
         &id,
@@ -504,6 +499,7 @@ pub(crate) async fn scan(
             source.file.is_none() && target.file.is_none(),
             "list-directory migration requires directory/prefix endpoints"
         );
+        let selector = inv::RowSelector::new(&config, &source);
         let mut controls = config.clone();
         controls.filter = Default::default();
         controls.inventory = None;
@@ -518,28 +514,42 @@ pub(crate) async fn scan(
             selection.file.is_none(),
             "list-directory must point to a directory/prefix"
         );
-        let mut files = crate::manifest::objects(
+        inv::protect_input(
             &controls,
-            &selection,
-            controls.is_bridge(&selection.endpoint),
-            false,
-        )
-        .await?;
+            &planning.header,
+            &selection.endpoint.scoped(spec.only_file.as_deref()),
+        )?;
         let queue = planning.queue();
         let job = planning.job_id().to_owned();
+        if spec.only_file.is_none() {
+            queue.validate_database_location(&controls, &selection.endpoint)?;
+        }
+        let mut files = if let Some(name) = &spec.only_file {
+            let object = source::stat(
+                &controls,
+                &selection.endpoint,
+                name,
+                controls.is_bridge(&selection.endpoint),
+            )
+            .await?
+            .context("inventory Manifest missing")?;
+            use futures::StreamExt;
+            futures::stream::iter([Ok(object)]).boxed()
+        } else {
+            crate::manifest::objects(
+                &controls,
+                &selection,
+                controls.is_bridge(&selection.endpoint),
+                false,
+            )
+            .await?
+        };
         let mut found = 0usize;
         while let Some(object) = files.try_next().await? {
-            if spec
-                .only_file
-                .as_ref()
-                .is_some_and(|name| object.key != *name)
-            {
-                continue;
-            }
             let key = object.key.to_ascii_lowercase();
             let kind = match spec.format.as_str() {
                 "manifest" => {
-                    if !key.ends_with(".json") {
+                    if spec.only_file.is_none() && !key.ends_with(".json") {
                         continue;
                     }
                     "manifest"
@@ -568,7 +578,7 @@ pub(crate) async fn scan(
             };
             let id = token(&controls, &file)?;
             if kind == "manifest" {
-                manifest(&mut planning, &config, &controls, &source, &spec, file).await?;
+                manifest(&mut planning, &controls, &selector, &spec, file).await?;
                 continue;
             }
             if queue.referenced(&job, &id, false)? {
@@ -577,9 +587,8 @@ pub(crate) async fn scan(
             let schema = spec.schema.as_deref().map(schema_columns).transpose()?;
             consume(
                 &mut planning,
-                &config,
                 &controls,
-                &source,
+                &selector,
                 &spec,
                 file,
                 ReportOptions {
@@ -604,9 +613,8 @@ pub(crate) async fn scan(
             let file: InputFile = serde_json::from_str(&metadata)?;
             consume(
                 &mut planning,
-                &config,
                 &controls,
-                &source,
+                &selector,
                 &spec,
                 file,
                 ReportOptions {
@@ -622,6 +630,7 @@ pub(crate) async fn scan(
             )
             .await?;
         }
+        planning.verify_inputs()?;
         if matches!(mode, Mode::Sync | Mode::Check) {
             let mut listing = crate::manifest::objects(
                 &config,

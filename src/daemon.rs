@@ -164,6 +164,7 @@ pub fn manage(path: &Path, stop: bool) -> Result<()> {
 #[derive(Default)]
 pub(crate) struct Children {
     processes: Vec<Child>,
+    ready_dir: Option<tempfile::TempDir>,
 }
 impl Children {
     pub fn spawn_worker(
@@ -191,16 +192,37 @@ impl Children {
             "--worker-id",
             id,
         ]);
+        if self.ready_dir.is_none() {
+            self.ready_dir = Some(tempfile::tempdir()?);
+        }
+        let marker = self
+            .ready_dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join(self.processes.len().to_string());
         command
             .env("RUSTCLONE_PARENT_PID", std::process::id().to_string())
             .env("RUSTCLONE_CLUSTER_TOKEN", token)
-            .env_remove("RUSTCLONE_READY_FILE")
+            .env("RUSTCLONE_READY_FILE", marker)
             .env_remove("RUSTCLONE_DAEMON_CHILD")
             .stdin(Stdio::null())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         self.processes.push(command.spawn()?);
         Ok(())
+    }
+    pub async fn wait_ready(&mut self) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            self.check()?;
+            let dir = self.ready_dir.as_ref().context("no workers started")?;
+            if (0..self.processes.len()).all(|i| dir.path().join(i.to_string()).is_file()) {
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "worker startup timed out");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
     pub fn check(&mut self) -> Result<()> {
         for child in &mut self.processes {
@@ -283,6 +305,7 @@ pub async fn supervise(
             config.invocation_file.as_deref(),
         )?;
     }
+    children.wait_ready().await?;
     ready()?;
     let shutdown = crate::live::shutdown_signal();
     tokio::pin!(shutdown);

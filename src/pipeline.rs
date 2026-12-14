@@ -66,57 +66,73 @@ pub(crate) async fn run_local(
         Some(queue.clone()),
     )
     .await?;
+    let _watch = watch.map(tokio_util::task::AbortOnDropHandle::new);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     let token = uuid::Uuid::new_v4().to_string();
+    let job = if let Some(job) = resume {
+        job
+    } else {
+        let (source, destination, mode) = request.context("local migration request missing")?;
+        if config.streaming || config.inventory.is_none() {
+            let (submitted, task) =
+                start(queue.clone(), config.clone(), &source, &destination, mode).await?;
+            scans.register(task);
+            submitted.job_id
+        } else {
+            crate::manifest::submit(queue.clone(), config.clone(), &source, &destination, mode)
+                .await?
+                .job_id
+        }
+    };
     let router = cluster::router_controlled(
         queue.clone(),
         config.clone(),
         token.clone(),
         control,
         scans.clone(),
+        Some(job.clone()),
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
     let mut children = crate::daemon::Children::default();
     let mut worker = None;
-    if processes == 1 {
-        worker = Some(tokio::spawn(cluster::worker(
-            config.clone(),
-            cluster::Client::new(&url, token.clone())?,
-            transfers,
-            None,
-        )));
-    } else {
-        for index in 0..processes {
-            children.spawn_worker(
-                &url,
-                &token,
+    let result: Result<JobStatus> = async {
+        if processes == 1 {
+            let (ready, started) = tokio::sync::oneshot::channel();
+            worker = Some(tokio::spawn(cluster::worker_body(
+                config.clone(),
+                cluster::Client::new(&url, token.clone())?,
                 transfers,
-                &format!("local.{index}"),
-                config.runtime_file.as_deref(),
-                config.invocation_file.as_deref(),
-            )?;
+                None,
+                format!("worker-{}", std::process::id()),
+                Some(ready),
+            )));
+            if started.await.is_err() {
+                worker.take().expect("local worker exists").await??;
+                anyhow::bail!("local worker exited before startup");
+            }
+        } else {
+            for index in 0..processes {
+                children.spawn_worker(
+                    &url, &token, transfers, &format!("local.{index}"),
+                    config.runtime_file.as_deref(), config.invocation_file.as_deref(),
+                )?;
+            }
+            children.wait_ready().await?;
         }
-    }
-    let result:Result<JobStatus>=async {
-        let job=if let Some(job)=resume {job} else {
-            let (source,destination,mode)=request.context("local migration request missing")?;
-            if config.streaming {
-                let (submitted,task)=start(queue.clone(),config.clone(),&source,&destination,mode).await?;
-                scans.register(task);submitted.job_id
-            } else {crate::manifest::submit(queue.clone(),config.clone(),&source,&destination,mode).await?.job_id}
-        };
         eprintln!("migration job {job}");
         crate::daemon::ready()?;
-        let shutdown=crate::live::shutdown_signal();tokio::pin!(shutdown);
+        let shutdown = crate::live::shutdown_signal();
+        tokio::pin!(shutdown);
         loop {
-            let status=queue.status(&job)?;
-            if !matches!(status.state.as_str(),"running"|"planning"|"scanning") {return Ok(status);}
-            ensure!(worker.as_ref().is_none_or(|w|!w.is_finished()),"local worker stopped unexpectedly");
+            if !queue.active(&job)? {
+                return queue.status(&job);
+            }
+            ensure!(worker.as_ref().is_none_or(|w| !w.is_finished()), "local worker stopped unexpectedly");
             children.check()?;
             tokio::select! {
-                _=tokio::time::sleep(std::time::Duration::from_millis(100))=>(),
-                _=&mut shutdown=>anyhow::bail!("migration interrupted; use the saved database to resume completed-scan jobs"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => (),
+                _ = &mut shutdown => anyhow::bail!("migration interrupted; use the saved database to resume completed-scan jobs"),
             }
         }
     }.await;
@@ -126,9 +142,6 @@ pub(crate) async fn run_local(
         let _ = worker.await;
     }
     children.stop();
-    if let Some(watch) = watch {
-        watch.abort();
-    }
     server.abort();
     let _ = server.await;
     result
@@ -145,7 +158,7 @@ pub async fn local_command(
     processes: usize,
 ) -> Result<JobStatus> {
     let _ownership = queue.coordinator_lock()?;
-    queue.recover_planning()?;
+    queue.recover(&config)?;
     run_local(
         queue,
         config,

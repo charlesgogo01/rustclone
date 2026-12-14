@@ -33,14 +33,13 @@ pub(crate) fn origin(remote: &Remote) -> String {
         .unwrap_or_else(|| format!("https://obs.{}.myhuaweicloud.com", remote.region))
 }
 pub(crate) fn wrap(config: &Config, remote: &Remote) -> Result<Arc<dyn ObjectStore>> {
-    Ok(Arc::new(ObsStore {
-        inner: Arc::new(config.s3(remote)?),
-        remote: remote.clone(),
-    }))
+    Ok(Arc::new(ObsStore::new(config, remote.clone())?))
 }
 #[derive(Clone)]
-struct ObsStore {
+pub(crate) struct ObsStore {
+    governor: crate::adaptive::Governor,
     inner: Arc<AmazonS3>,
+    list_client: object_store::client::HttpClient,
     remote: Remote,
 }
 impl fmt::Debug for ObsStore {
@@ -88,7 +87,16 @@ fn failure(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error 
     }
 }
 impl ObsStore {
-    async fn page(
+    pub(crate) fn new(config: &Config, remote: Remote) -> Result<Self> {
+        Ok(Self {
+            inner: Arc::new(config.s3(&remote)?),
+            list_client: ReqwestConnector::default()
+                .connect(&ClientOptions::new().with_allow_http(remote.allow_http))?,
+            governor: config.governor.clone(),
+            remote,
+        })
+    }
+    pub(crate) async fn page(
         &self,
         prefix: &str,
         marker: Option<&str>,
@@ -130,12 +138,15 @@ impl ObsStore {
                 .with_sign_payload(false)
                 .try_authorize(&mut request, None)?;
         }
-        let client = ReqwestConnector::default()
-            .connect(&ClientOptions::new().with_allow_http(self.remote.allow_http))?;
-        let response = client
+        let _permit = self.governor.acquire().await;
+        let start = std::time::Instant::now();
+        let response = self
+            .list_client
             .execute(request)
             .await
             .map_err(|_| anyhow::anyhow!("OBS listing request failed"))?;
+        self.governor
+            .observe(response.status().as_u16(), start.elapsed());
         ensure!(
             response.status().is_success(),
             "OBS listing failed: {}",

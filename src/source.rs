@@ -165,7 +165,14 @@ pub async fn stat(
             version: None,
         }));
     }
-    match config.store(ep)?.head(&Path::parse(key)?).await {
+    remote_stat(config.store(ep)?.as_ref(), key).await
+}
+
+pub(crate) async fn remote_stat(
+    store: &dyn object_store::ObjectStore,
+    key: &str,
+) -> Result<Option<Snapshot>> {
+    match store.head(&Path::parse(key)?).await {
         Ok(meta) => Ok(Some(storage::snapshot(meta))),
         Err(object_store::Error::NotFound { .. }) => Ok(None),
         Err(error) => Err(error.into()),
@@ -183,6 +190,14 @@ pub async fn objects(
                 .await?
                 .context("source file not found")?,
         ]
+    } else if !via_bridge && selection.endpoint.remote.is_none() {
+        use futures::TryStreamExt;
+        let mut files: Vec<_> = crate::manifest::objects(config, selection, via_bridge, false)
+            .await?
+            .try_collect()
+            .await?;
+        files.sort_by(|a, b| a.key.cmp(&b.key));
+        files
     } else if via_bridge {
         bridge::list(config, &selection.endpoint).await?
     } else {

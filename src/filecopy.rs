@@ -57,23 +57,13 @@ pub(crate) async fn paths(
         !source::is_remote(&input) && !source::is_remote(&output),
         "filecopy requires filesystem paths shared by all participating workers; use copy/copyto for storage remotes"
     );
-    let source_leaf = input.trim_end_matches('/');
-    let source_leaf = if source_leaf.is_empty() {
-        "/"
-    } else {
-        source_leaf
-    };
+    let source_leaf = Path::new(&input).components().collect::<PathBuf>();
     let meta = std::fs::symlink_metadata(source_leaf).context("open filecopy source")?;
     ensure!(
         !meta.file_type().is_symlink(),
         "symlink source is unsupported"
     );
-    let target_leaf = output.trim_end_matches('/');
-    let target_leaf = if target_leaf.is_empty() {
-        "/"
-    } else {
-        target_leaf
-    };
+    let target_leaf = Path::new(&output).components().collect::<PathBuf>();
     let destination = match std::fs::symlink_metadata(target_leaf) {
         Ok(m) => {
             ensure!(
@@ -207,6 +197,7 @@ pub(crate) async fn copy(config: &Config, task: &Task) -> Result<crate::comparis
     output.sync_all().await?;
     drop(output);
     storage::validate_local_key(&task.destination, task.target_key())?;
+    crate::cluster::before_publish().await?;
     temporary.persist(&target).map_err(|e| e.error)?;
     let directory = tokio::fs::File::open(parent).await?;
     directory.sync_all().await?;
@@ -295,17 +286,11 @@ pub async fn local(config: Config, options: Local) -> Result<()> {
             output.context("destination required")?,
         )
         .await?;
-        let db_path = storage::canonical_future(&std::path::absolute(&db)?)?;
-        let source_path = std::fs::canonicalize(&src)?;
-        let target_path = storage::canonical_future(&std::path::absolute(&dst)?)?;
-        ensure!(
-            !db_path.starts_with(&source_path) && !db_path.starts_with(&target_path),
-            "queue database must be outside source and destination"
-        );
+        crate::pipeline::validate_database(&config, &db, &src, &dst)?;
     }
     let queue = Arc::new(Queue::open(&db, 30000, 3)?);
     let _ownership = queue.coordinator_lock()?;
-    queue.recover_planning()?;
+    queue.recover(&config)?;
     let mut config = config;
     let resume = if let Some(job) = resume {
         let state = queue.status(job)?;
@@ -462,7 +447,14 @@ mod tests {
                 .all(|a| second.iter().all(|b| a.task_id != b.task_id))
         );
         assert_eq!(q.status(&id)?.running, 4);
-        assert!(q.heartbeat(first[1].task_id, &first[1].token, 1800)?);
+        let renew = [
+            (first[0].task_id, "stale-token"),
+            (first[1].task_id, first[1].token.as_str()),
+        ];
+        assert_eq!(
+            q.heartbeat_partition(renew.into_iter(), 1800)?,
+            [false, true]
+        );
         q.claim_capabilities(2100, features)?;
         assert!(!q.finish(first[0].task_id, &first[0].token, None, 2100)?);
         assert!(

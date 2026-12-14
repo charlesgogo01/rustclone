@@ -14,6 +14,7 @@ pub struct Limit {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub adaptive: Option<crate::adaptive::Policy>,
     pub worker_transfers: Option<usize>,
     pub job_transfers: Option<usize>,
     pub jobs: BTreeMap<String, Limit>,
@@ -21,6 +22,12 @@ pub struct Settings {
 }
 impl Settings {
     pub fn validate(&self) -> Result<()> {
+        if let Some(p) = &self.adaptive {
+            ensure!(
+                (1..=60000).contains(&p.latency_ms) && p.bandwidth_mib != Some(0),
+                "adaptive latency_ms must be 1..=60000 and bandwidth_mib must be positive"
+            );
+        }
         ensure!(
             self.worker_transfers.is_none_or(|v| v <= 256),
             "runtime.worker_transfers must be in 0..=256"
@@ -56,8 +63,7 @@ impl Settings {
 }
 #[derive(Deserialize, Default)]
 struct Document {
-    #[serde(default)]
-    runtime: Settings,
+    runtime: Option<Settings>,
 }
 #[derive(Clone)]
 pub struct Control {
@@ -75,7 +81,7 @@ impl Control {
     pub fn settings(&self) -> Settings {
         self.inner.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
-    async fn read(path: &std::path::Path) -> Result<Settings> {
+    async fn read(path: &std::path::Path) -> Result<Option<Settings>> {
         let bytes = tokio::fs::read(path)
             .await
             .context("read runtime configuration")?;
@@ -84,7 +90,9 @@ impl Control {
             "runtime configuration exceeds 1 MiB"
         );
         let value: Document = toml::from_str(std::str::from_utf8(&bytes)?)?;
-        value.runtime.validate()?;
+        if let Some(runtime) = &value.runtime {
+            runtime.validate()?;
+        }
         Ok(value.runtime)
     }
     pub async fn start(
@@ -93,11 +101,15 @@ impl Control {
         queue: Option<Arc<crate::queue::Queue>>,
     ) -> Result<(Self, Option<tokio::task::JoinHandle<()>>)> {
         let configured = path.is_some() || !initial_is_default(&initial);
+        // A combined storage config can start without a runtime table. Once
+        // limits have been set, a truncated file must never unpause a job.
         let settings = if let Some(path) = &path {
             Self::read(path).await?
         } else {
-            initial
+            None
         };
+        let mut require_runtime = settings.is_some() || !initial_is_default(&initial);
+        let settings = settings.unwrap_or(initial);
         let control = Self::new(settings, configured)?;
         if let Some(queue) = &queue {
             queue.set_live_limits(&control.settings())?;
@@ -111,7 +123,11 @@ impl Control {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 let result = async {
-                    let next = Self::read(&path).await?;
+                    let Some(next) = Self::read(&path).await? else {
+                        ensure!(!require_runtime, "missing [runtime] table");
+                        return Ok(());
+                    };
+                    require_runtime = true;
                     if next != copy.settings() {
                         if let Some(queue) = &queue {
                             queue.set_live_limits(&next)?;

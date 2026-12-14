@@ -8,11 +8,20 @@ use std::{
 };
 use uuid::Uuid;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManifestSide {
+    Source,
+    UniqueSource,
+    Destination,
+}
+
 pub struct Queue {
-    conn: Mutex<Connection>,
+    pub(crate) governor: crate::adaptive::Governor,
+    conn: Option<Mutex<Connection>>,
     path: Option<std::path::PathBuf>,
     pub lease_ms: i64,
     max_attempts: u32,
+    pub(crate) pg: Option<crate::pg::Postgres>,
 }
 
 pub fn now_ms() -> i64 {
@@ -25,6 +34,7 @@ pub fn now_ms() -> i64 {
 #[derive(Clone, Copy, Default)]
 pub struct WorkerFeatures {
     pub moves: bool,
+    pub local_rename: bool,
     pub resume: bool,
     pub crypt: bool,
     pub transfer: bool,
@@ -64,11 +74,21 @@ impl Queue {
             CREATE TABLE IF NOT EXISTS job_limits (job_id TEXT PRIMARY KEY,max_active INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS scan_inputs (job_id TEXT NOT NULL,path TEXT NOT NULL,state TEXT NOT NULL,metadata TEXT,rows INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(job_id,path));
             CREATE TABLE IF NOT EXISTS scan_refs (job_id TEXT NOT NULL,path TEXT NOT NULL,PRIMARY KEY(job_id,path));
+            CREATE TABLE IF NOT EXISTS scan_resume(job TEXT PRIMARY KEY, spec TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS scan_progress(job TEXT,path TEXT,value TEXT NOT NULL,seen INTEGER NOT NULL,PRIMARY KEY(job,path));
             CREATE TABLE IF NOT EXISTS planning_jobs (id TEXT PRIMARY KEY REFERENCES jobs(id), token TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS cleanup_resume AFTER DELETE ON planning_jobs BEGIN
+              DELETE FROM scan_resume WHERE job=OLD.id;
+              DELETE FROM scan_progress WHERE job=OLD.id;
+            END;
             CREATE TABLE IF NOT EXISTS manifest_keys (job_id TEXT NOT NULL REFERENCES jobs(id), side INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY(job_id,side,key)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS local_source_names (job_id TEXT NOT NULL, folded TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(job_id, folded, key)) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS task_claim ON tasks(state, ready, id);
             CREATE INDEX IF NOT EXISTS task_job ON tasks(job_id, action, state);
             CREATE INDEX IF NOT EXISTS job_state ON jobs(state,id);
+            CREATE INDEX IF NOT EXISTS task_unfinished ON tasks(job_id) WHERE state!='done';
+            CREATE INDEX IF NOT EXISTS task_copy_barrier ON tasks(job_id)
+                WHERE state!='done' AND action NOT IN ('delete','remove_source','rename_local');
             CREATE INDEX IF NOT EXISTS task_job_state_id ON tasks(job_id,state,id);")?;
         let has_receipt = conn
             .prepare("PRAGMA table_info(tasks)")?
@@ -92,16 +112,51 @@ impl Queue {
         if !columns.iter().any(|c| c == "check_result") {
             conn.execute_batch("ALTER TABLE tasks ADD COLUMN check_result TEXT")?;
         }
+        if !columns.iter().any(|c| c == "publishing") {
+            conn.execute_batch(
+                "ALTER TABLE tasks ADD COLUMN publishing INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
+        conn.execute_batch(include_str!("metrics.sql"))?;
         let canonical = path.canonicalize().ok();
         Ok(Self {
             path: canonical,
-            conn: Mutex::new(conn),
+            governor: Default::default(),
+            pg: None,
+            conn: Some(Mutex::new(conn)),
             lease_ms,
             max_attempts,
         })
     }
 
-    pub(crate) fn coordinator_lock(&self) -> Result<std::fs::File> {
+    pub async fn postgres(dsn: &str, lease_ms: i64, max_attempts: u32) -> Result<Self> {
+        ensure!(
+            lease_ms >= 300 && max_attempts > 0,
+            "invalid lease duration or attempts"
+        );
+        Ok(Self {
+            conn: None,
+            path: None,
+            governor: Default::default(),
+            lease_ms,
+            max_attempts,
+            pg: Some(crate::pg::Postgres::open(dsn, lease_ms, max_attempts).await?),
+        })
+    }
+
+    fn sqlite(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .as_ref()
+            .context("operation requires SQLite backend")?
+            .lock()
+            .map_err(|_| anyhow::anyhow!("queue poisoned"))
+    }
+
+    pub(crate) fn coordinator_lock(&self) -> Result<Option<std::fs::File>> {
+        if self.pg.is_some() {
+            // PostgreSQL owns its coordinator lock for the lifetime of the session.
+            return Ok(None);
+        }
         let path = self
             .path
             .as_ref()
@@ -116,7 +171,7 @@ impl Queue {
             .open(std::path::PathBuf::from(name))?;
         file.try_lock()
             .map_err(|e| anyhow::anyhow!("another coordinator owns this queue: {e}"))?;
-        Ok(file)
+        Ok(Some(file))
     }
 
     pub fn submit(&self, config: &Config, plan: &Plan) -> Result<String> {
@@ -124,12 +179,9 @@ impl Queue {
             plan.config_digest == config.fingerprint()?,
             "job configuration mismatch"
         );
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        Self::reserve(&tx, config, plan)?;
+        self.reserve(&tx, config, plan)?;
         let id = Uuid::new_v4().to_string();
         let mut header = plan.clone();
         header.tasks.clear();
@@ -160,9 +212,13 @@ impl Queue {
                 );
             }
             ensure!(
-                (plan.mode.is_move() && task.action == Action::MoveCopy)
+                (plan.mode.is_move()
+                    && matches!(task.action, Action::MoveCopy | Action::RenameLocal))
                     || (!plan.mode.is_move()
-                        && !matches!(task.action, Action::MoveCopy | Action::RemoveSource)),
+                        && !matches!(
+                            task.action,
+                            Action::MoveCopy | Action::RemoveSource | Action::RenameLocal
+                        )),
                 "invalid initial task phase"
             );
             let action = match task.action {
@@ -173,6 +229,7 @@ impl Queue {
                 Action::SumMissing => "sum_missing",
                 Action::Delete => "delete",
                 Action::MoveCopy => "move_copy",
+                Action::RenameLocal => "rename_local",
                 Action::RemoveSource => {
                     unreachable!("source removals are created from verified copies")
                 }
@@ -186,7 +243,27 @@ impl Queue {
         Ok(id)
     }
 
-    fn reserve(tx: &rusqlite::Transaction<'_>, config: &Config, plan: &Plan) -> Result<()> {
+    pub(crate) fn validate_database_location(
+        &self,
+        config: &Config,
+        root: &Endpoint,
+    ) -> Result<()> {
+        if let Some(db) = &self.path {
+            let database = Endpoint {
+                remote: None,
+                root: db.to_str().context("non-UTF8 database path")?.into(),
+            };
+            ensure!(
+                !config.endpoints_overlap(&database, root)?,
+                "queue database must be outside source, destination and input-list directories"
+            );
+        }
+        Ok(())
+    }
+
+    fn reserve(&self, tx: &rusqlite::Transaction<'_>, config: &Config, plan: &Plan) -> Result<()> {
+        self.validate_database_location(config, &plan.source_scope())?;
+        self.validate_database_location(config, &plan.destination_scope())?;
         // Keep endpoint reservations even after a failure: a stale process may still be finishing IO.
         // Release reservations on success or explicit cancellation after old workers are stopped.
         {
@@ -194,16 +271,7 @@ impl Queue {
                 tx.prepare("SELECT plan FROM jobs WHERE state NOT IN ('succeeded','cancelled')")?;
             for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
                 let old: Plan = serde_json::from_str(&row?)?;
-                let conflict =
-                    |a: &Endpoint, b: &Endpoint| -> Result<bool> { config.endpoints_overlap(a, b) };
-                ensure!(
-                    !conflict(&plan.destination_scope(), &old.destination_scope())?
-                        && !conflict(&plan.destination_scope(), &old.source_scope())?
-                        && !conflict(&plan.source_scope(), &old.destination_scope())?
-                        && (!(plan.mode.is_move() || old.mode.is_move())
-                            || !conflict(&plan.source_scope(), &old.source_scope())?),
-                    "job overlaps a reserved endpoint"
-                );
+                Self::check_overlap(config, plan, &old)?;
             }
         }
         Ok(())
@@ -262,6 +330,7 @@ impl Queue {
             now,
             WorkerFeatures {
                 moves: supports_move,
+                local_rename: false,
                 resume: supports_resume,
                 crypt: supports_crypt,
                 transfer: supports_transfer,
@@ -289,16 +358,27 @@ impl Queue {
         features: WorkerFeatures,
         batch: bool,
     ) -> Result<Vec<Lease>> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        self.claim_partition_for(now, features, batch, None)
+    }
+
+    pub(crate) fn claim_partition_for(
+        &self,
+        now: i64,
+        features: WorkerFeatures,
+        batch: bool,
+        job: Option<&str>,
+    ) -> Result<Vec<Lease>> {
+        if let Some(pg) = &self.pg {
+            return pg.claim(now, features);
+        }
+
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute("UPDATE tasks SET check_result=CASE WHEN attempts>=?1 AND COALESCE(json_extract(body,'$.transfer.check.reports'),0)=1 THEN json_object('category','error','message','worker lease expired') ELSE NULL END, state=CASE WHEN attempts>=?1 THEN 'failed' ELSE 'pending' END,
-                    token=NULL, deadline=NULL, error='worker lease expired' WHERE state='running' AND deadline<=?2", params![self.max_attempts, now])?;
-        tx.execute("UPDATE jobs SET state='failed' WHERE state='running' AND EXISTS(SELECT 1 FROM tasks WHERE tasks.job_id=jobs.id AND tasks.state='failed') AND (json_type(plan,'$.transfer.check') IS NULL OR NOT EXISTS(SELECT 1 FROM tasks WHERE tasks.job_id=jobs.id AND tasks.state IN ('pending','running')))", [])?;
+        tx.execute("UPDATE tasks SET check_result=CASE WHEN attempts>=?1 AND COALESCE(json_extract(body,'$.transfer.check.reports'),0)=1 THEN json_object('category','error','message','worker lease expired') ELSE NULL END, state=CASE WHEN attempts>=?1 OR publishing=1 THEN 'failed' ELSE 'pending' END,
+                    token=NULL, deadline=NULL, error=CASE WHEN publishing=1 THEN 'publication outcome unknown: stop workers, verify destination and cancel before resubmitting' ELSE 'worker lease expired' END WHERE state='running' AND deadline<=?2 AND (?3 IS NULL OR job_id=?3)", params![self.max_attempts, now, job])?;
+        tx.execute("UPDATE jobs SET state='failed' WHERE state='running' AND (?1 IS NULL OR id=?1) AND EXISTS(SELECT 1 FROM tasks WHERE tasks.job_id=jobs.id AND tasks.state='failed') AND (json_type(plan,'$.transfer.check') IS NULL OR NOT EXISTS(SELECT 1 FROM tasks WHERE tasks.job_id=jobs.id AND tasks.state IN ('pending','running')))", [job])?;
         let mut leases = Vec::new();
-        if let Some(first) = self.claim_one(&tx, now, features, None, None)? {
+        if let Some(first) = self.claim_one(&tx, now, features, job, None)? {
             let mut bytes = first.task.object.size;
             let job = first.job_id.clone();
             let schedule = first.task.transfer.file_jobs.clone();
@@ -308,9 +388,11 @@ impl Queue {
                 && let Some(schedule) = schedule
             {
                 schedule.validate()?;
+                // ceil((pending+1)/256) stops growing at the partition cap.
+                let cap = 256 * (schedule.batch_files - 1);
                 let pending: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM tasks WHERE job_id=?1 AND state='pending'",
-                    [&job],
+                    "SELECT COUNT(*) FROM (SELECT 1 FROM tasks WHERE job_id=?1 AND state='pending' LIMIT ?2)",
+                    params![job,cap],
                     |r| r.get(0),
                 )?;
                 // Preserve enough independent partitions for other worker slots and machines.
@@ -361,13 +443,14 @@ impl Queue {
                 AND (?14 OR COALESCE(json_extract(candidate.body,'$.transfer.extended_hashes'),0)=0)
                 AND (?15 OR COALESCE(json_extract(candidate.body,'$.transfer.obs'),0)=0)
                 AND (?16 OR json_type(candidate.body,'$.transfer.file_jobs') IS NULL)
+                AND (?19 OR candidate.action!='rename_local')
                 AND (?18 IS NULL OR json_extract(candidate.body,'$.object.size')<=?18)
                 AND (?4 OR (COALESCE(json_extract(candidate.body,'$.source.remote'),'') NOT LIKE '@crypt/%' AND COALESCE(json_extract(candidate.body,'$.destination.remote'),'') NOT LIKE '@crypt/%'))
-                AND (candidate.action NOT IN ('delete','remove_source') OR (NOT EXISTS(SELECT 1 FROM planning_jobs scan WHERE scan.id=j.id) AND NOT EXISTS(
-                    SELECT 1 FROM tasks unfinished WHERE unfinished.job_id=j.id
-                    AND unfinished.action NOT IN ('delete','remove_source') AND unfinished.state!='done')))
+                AND (candidate.action NOT IN ('delete','remove_source','rename_local') OR (NOT EXISTS(SELECT 1 FROM planning_jobs scan WHERE scan.id=j.id) AND NOT EXISTS(
+                    SELECT 1 FROM tasks unfinished INDEXED BY task_copy_barrier WHERE unfinished.job_id=j.id
+                    AND unfinished.action NOT IN ('delete','remove_source','rename_local') AND unfinished.state!='done')))
                 ORDER BY candidate.id LIMIT 1)
-             WHERE j.state IN ('running','scanning') AND (COALESCE((SELECT max_active FROM job_limits WHERE job_id=j.id),(SELECT max_active FROM job_limits WHERE job_id='*'),-1)<0 OR (SELECT COUNT(*) FROM tasks active WHERE active.job_id=j.id AND active.state='running')<COALESCE((SELECT max_active FROM job_limits WHERE job_id=j.id),(SELECT max_active FROM job_limits WHERE job_id='*'),-1)) AND (?17 IS NULL OR j.id=?17) ORDER BY t.id LIMIT 1",params![now,features.moves,features.resume,features.crypt,features.transfer,features.update,features.comparison,features.stored_hashes,features.cloud_hashes,features.check,features.check_reports,features.sum_checks,features.default_comparison,features.extended_hashes,features.obs,features.file_jobs,job,remaining],
+             WHERE j.state IN ('running','scanning') AND (COALESCE((SELECT max_active FROM job_limits WHERE job_id=j.id),(SELECT max_active FROM job_limits WHERE job_id='*'),-1)<0 OR (SELECT COUNT(*) FROM tasks active WHERE active.job_id=j.id AND active.state='running')<COALESCE((SELECT max_active FROM job_limits WHERE job_id=j.id),(SELECT max_active FROM job_limits WHERE job_id='*'),-1)) AND (?17 IS NULL OR j.id=?17) ORDER BY t.id LIMIT 1",params![now,features.moves,features.resume,features.crypt,features.transfer,features.update,features.comparison,features.stored_hashes,features.cloud_hashes,features.check,features.check_reports,features.sum_checks,features.default_comparison,features.extended_hashes,features.obs,features.file_jobs,job,remaining,features.local_rename],
              |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
         let result = if let Some((task_id, job_id, body, attempts, receipt, compared)) = selected {
             let token = Uuid::new_v4().to_string();
@@ -387,12 +470,57 @@ impl Queue {
         Ok(result)
     }
 
+    pub(crate) fn heartbeat_partition<'a>(
+        &self,
+        leases: impl Iterator<Item = (i64, &'a str)>,
+        now: i64,
+    ) -> Result<Vec<bool>> {
+        if let Some(pg) = &self.pg {
+            return leases
+                .map(|(id, token)| pg.renew(id, token, now, false))
+                .collect();
+        }
+
+        let mut conn = self.sqlite()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let results = {
+            let mut stmt = tx.prepare(Self::RENEW_LEASE)?;
+            leases
+                .map(|(id, token)| {
+                    Ok(stmt.execute(params![now + self.lease_ms, id, token, now])? == 1)
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        tx.commit()?;
+        Ok(results)
+    }
+
+    const RENEW_LEASE: &str =
+        "UPDATE tasks SET deadline=?1 WHERE id=?2 AND token=?3 AND state='running' AND deadline>?4";
+
+    // Once a worker may have published, a lost lease is ambiguous. Never
+    // hand it to another writer until the operator has drained the first.
+    pub(crate) fn publish(&self, id: i64, token: &str, now: i64) -> Result<bool> {
+        if let Some(pg) = &self.pg {
+            return pg.renew(id, token, now, true);
+        }
+        let conn = self.sqlite()?;
+        // A busy scan can hold the queue longer than the remaining lease.
+        let now = now.max(now_ms());
+        Ok(conn.execute("UPDATE tasks SET deadline=?1,publishing=1 WHERE id=?2 AND token=?3
+            AND state='running' AND deadline>?4 AND job_id IN (SELECT id FROM jobs WHERE state IN ('scanning','running'))",
+            params![now+self.lease_ms,id,token,now])? == 1)
+    }
     pub fn heartbeat(&self, id: i64, token: &str, now: i64) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
-        Ok(conn.execute("UPDATE tasks SET deadline=?1 WHERE id=?2 AND token=?3 AND state='running' AND deadline>?4", params![now+self.lease_ms, id, token, now])? == 1)
+        if let Some(pg) = &self.pg {
+            return pg.renew(id, token, now, false);
+        }
+
+        let conn = self.sqlite()?;
+        Ok(conn.execute(
+            Self::RENEW_LEASE,
+            params![now + self.lease_ms, id, token, now],
+        )? == 1)
     }
 
     pub fn finish(&self, id: i64, token: &str, error: Option<&str>, now: i64) -> Result<bool> {
@@ -422,97 +550,28 @@ impl Queue {
         outcome: &crate::comparison::Outcome,
         now: i64,
     ) -> Result<bool> {
+        if let Some(pg) = &self.pg {
+            return pg.finish(id, token, error, outcome, now);
+        }
+
         let receipt = outcome.receipt.as_ref();
         let compared = outcome.comparison_receipt.as_ref();
         let skipped = outcome.skipped;
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let row: Option<(String, u32, String)> = tx.query_row("SELECT job_id,attempts,body FROM tasks WHERE id=?1 AND token=?2 AND state='running' AND deadline>?3", params![id, token, now], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
         let Some((job_id, attempts, body)) = row else {
             return Ok(false);
         };
         let task: Task = serde_json::from_str(&body)?;
-        if task.transfer.check.as_ref().is_some_and(|s| s.reports) {
-            outcome
-                .check_result
-                .as_ref()
-                .context("structured check result missing")?
-                .validate(&task, error)?;
-        } else {
-            ensure!(
-                outcome.check_result.is_none(),
-                "check result supplied for legacy or non-check task"
-            );
-        }
-        if task.action == Action::MoveCopy && error.is_none() {
-            if let Some(receipt) = receipt {
-                ensure!(
-                    compared.is_none() && !skipped,
-                    "verified move has inconsistent outcome fields"
-                );
-                receipt.validate(task.object.size)?;
-            } else if let Some(compared) = compared {
-                ensure!(
-                    skipped,
-                    "comparison move must mark the skipped data transfer"
-                );
-                compared.validate(&task)?;
-            } else {
-                ensure!(
-                    skipped && task.transfer.ignore_existing,
-                    "successful move copy requires a verification, comparison proof or ignore-existing skip"
-                );
-            }
-            if receipt.is_some() || compared.is_some() {
-                let mut remove = task.clone();
-                remove.action = Action::RemoveSource;
-                tx.execute("INSERT INTO tasks(job_id,body,action,receipt,comparison_receipt) VALUES(?1,?2,'remove_source',?3,?4)",params![job_id,serde_json::to_string(&remove)?,receipt.map(serde_json::to_string).transpose()?,compared.map(serde_json::to_string).transpose()?])?;
-            }
-        } else {
-            if task.transfer.file_jobs.is_some() && task.action == Action::Copy && error.is_none() {
-                if let Some(receipt) = receipt {
-                    ensure!(
-                        !skipped && compared.is_none(),
-                        "filesystem copy receipt conflicts with a skip"
-                    );
-                    receipt.validate(task.object.size)?;
-                } else {
-                    ensure!(
-                        skipped,
-                        "filesystem copy needs verified bytes or a valid skip"
-                    );
-                }
-            } else {
-                ensure!(
-                    receipt.is_none(),
-                    "receipt supplied for an invalid task phase or failed copy"
-                );
-            }
-            if let Some(compared) = compared {
-                ensure!(
-                    task.transfer.native_default
-                        && task.action == Action::Copy
-                        && error.is_none()
-                        && skipped,
-                    "comparison receipt supplied for an invalid task phase"
-                );
-                compared.validate(&task)?;
-            }
-            ensure!(
-                !skipped
-                    || (error.is_none()
-                        && task.action == Action::Copy
-                        && (task.transfer.native_default
-                            || task.transfer.ignore_existing
-                            || task.transfer.size_only
-                            || task.transfer.update
-                            || task.transfer.extended())
-                        && (!task.transfer.ignore_times || task.transfer.ignore_existing)),
-                "skipped outcome requires an effective skip policy"
-            );
+        Self::validate_outcome(&task, error, outcome)?;
+        if task.action == Action::MoveCopy
+            && error.is_none()
+            && (receipt.is_some() || compared.is_some())
+        {
+            let mut remove = task.clone();
+            remove.action = Action::RemoveSource;
+            tx.execute("INSERT INTO tasks(job_id,body,action,receipt,comparison_receipt) VALUES(?1,?2,'remove_source',?3,?4)",params![job_id,serde_json::to_string(&remove)?,receipt.map(serde_json::to_string).transpose()?,compared.map(serde_json::to_string).transpose()?])?;
         }
         let state = if error.is_none() {
             "done"
@@ -523,7 +582,7 @@ impl Queue {
         };
         let ready = now + (1_i64 << attempts.min(5)) * 1000;
         tx.execute(
-            "UPDATE tasks SET state=?1,token=NULL,deadline=NULL,error=?2,ready=?3,receipt=COALESCE(?5,receipt),comparison_receipt=COALESCE(?6,comparison_receipt),skipped=?7,check_result=?8 WHERE id=?4",
+            "UPDATE tasks SET state=?1,publishing=0,token=NULL,deadline=NULL,error=?2,ready=?3,receipt=COALESCE(?5,receipt),comparison_receipt=COALESCE(?6,comparison_receipt),skipped=?7,check_result=?8 WHERE id=?4",
             params![
                 state,
                 error.map(|s| s.chars().take(2048).collect::<String>()),
@@ -538,7 +597,7 @@ impl Queue {
             WHEN json_type(plan,'$.transfer.check') IS NOT NULL AND EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND state IN ('pending','running')) THEN 'running'
             WHEN EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND state='failed') THEN 'failed'
             WHEN EXISTS(SELECT 1 FROM planning_jobs WHERE id=?1) THEN 'scanning'
-            WHEN NOT EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND state!='done') THEN 'succeeded'
+            WHEN NOT EXISTS(SELECT 1 FROM tasks INDEXED BY task_unfinished WHERE job_id=?1 AND state!='done') THEN 'succeeded'
             ELSE 'running' END WHERE id=?1 AND state IN ('running','scanning')",
             [&job_id],
         )?;
@@ -546,11 +605,25 @@ impl Queue {
         Ok(true)
     }
 
+    // Local supervision polls every 100 ms. Aggregate task counts only
+    // once the job stops, not on every poll of a potentially huge queue.
+    pub(crate) fn active(&self, id: &str) -> Result<bool> {
+        let conn = self.sqlite()?;
+        conn.query_row(
+            "SELECT state IN ('running','planning','scanning') FROM jobs WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .context("job not found")
+    }
+
     pub fn status(&self, id: &str) -> Result<JobStatus> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        if let Some(pg) = &self.pg {
+            return pg.status(id);
+        }
+
+        let conn = self.sqlite()?;
         let state = conn
             .query_row("SELECT state FROM jobs WHERE id=?1", [id], |r| r.get(0))
             .optional()?
@@ -566,42 +639,37 @@ impl Queue {
             })
             .optional()?;
         let limit:i64=conn.query_row("SELECT COALESCE((SELECT max_active FROM job_limits WHERE job_id=?1),(SELECT max_active FROM job_limits WHERE job_id='*'),-1)",[id],|r|r.get(0))?;
-        let mut out = JobStatus {
-            concurrency_limit: if limit < 0 {
-                None
-            } else {
-                Some(limit as usize)
+        // Frequent status polling must not scan every task or delay heartbeats.
+        let (total, running, done, failed, skipped, cancelled) = conn.query_row(
+            "SELECT total,running,done,failed,skipped,
+             (SELECT count(*) FROM tasks WHERE job_id=?1 AND state='cancelled')
+             FROM job_metrics WHERE job=?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
             },
+        )?;
+        let mut out = JobStatus {
+            concurrency_limit: (limit >= 0).then_some(limit as usize),
             scanning,
             scan_error,
             id: id.into(),
             state,
-            pending: 0,
-            running: 0,
-            done: 0,
-            failed: 0,
-            cancelled: 0,
+            pending: (total - running - done - failed - cancelled).try_into()?,
+            running: running.try_into()?,
+            done: done.try_into()?,
+            failed: failed.try_into()?,
+            cancelled: cancelled.try_into()?,
+            skipped: skipped.try_into()?,
             errors: vec![],
-            skipped: conn.query_row(
-                "SELECT COUNT(*) FROM tasks WHERE job_id=?1 AND skipped=1",
-                [id],
-                |r| r.get::<_, i64>(0),
-            )? as u64,
         };
-        let mut stmt =
-            conn.prepare("SELECT state,COUNT(*) FROM tasks WHERE job_id=?1 GROUP BY state")?;
-        for row in stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-            let (state, count) = row?;
-            let count = count as u64;
-            match state.as_str() {
-                "pending" => out.pending = count,
-                "running" => out.running = count,
-                "done" => out.done = count,
-                "failed" => out.failed = count,
-                "cancelled" => out.cancelled = count,
-                _ => (),
-            }
-        }
         let mut stmt = conn.prepare(
             "SELECT error FROM tasks WHERE job_id=?1 AND error IS NOT NULL ORDER BY id LIMIT 10",
         )?;
@@ -622,10 +690,7 @@ impl Queue {
         generation: Option<u64>,
     ) -> Result<crate::checking::Page> {
         ensure!(after >= 0, "invalid check result cursor");
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        let conn = self.sqlite()?;
         ensure!(
             after == 0 || generation.is_some(),
             "check continuation requires a generation"
@@ -684,10 +749,7 @@ impl Queue {
     }
     pub(crate) fn materialized_plan(&self, id: &str) -> Result<Plan> {
         let mut plan = self.header(id)?;
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        let conn = self.sqlite()?;
         let mut query = conn.prepare("SELECT body FROM tasks WHERE job_id=?1 ORDER BY id")?;
         plan.tasks = query
             .query_map([id], |row| row.get::<_, String>(0))?
@@ -696,10 +758,7 @@ impl Queue {
         Ok(plan)
     }
     pub(crate) fn header(&self, id: &str) -> Result<Plan> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        let conn = self.sqlite()?;
         Ok(serde_json::from_str(&conn.query_row(
             "SELECT plan FROM jobs WHERE id=?1",
             [id],
@@ -707,10 +766,7 @@ impl Queue {
         )?)?)
     }
     pub(crate) fn materialize(&self, id: &str) -> Result<Plan> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        let conn = self.sqlite()?;
         let mut plan: Plan = serde_json::from_str(&conn.query_row(
             "SELECT plan FROM jobs WHERE id=?1",
             [id],
@@ -724,10 +780,11 @@ impl Queue {
         Ok(plan)
     }
     pub fn retry(&self, id: &str) -> Result<()> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        if let Some(pg) = &self.pg {
+            return pg.retry(id);
+        }
+
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let state: String =
             tx.query_row("SELECT state FROM jobs WHERE id=?1", [id], |r| r.get(0))?;
@@ -740,6 +797,14 @@ impl Queue {
             )?,
             "scan did not complete; stop workers, cancel this job and resubmit to rescan"
         );
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND publishing=1)",
+                [id],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "publication uncertain: drain old workers, verify destination and cancel before resubmitting"
+        );
         tx.execute("UPDATE tasks SET state='pending',attempts=0,token=NULL,deadline=NULL,ready=0,error=NULL,check_result=NULL,body=CASE WHEN action IN ('sum_check','sum_missing') THEN json_set(body,'$.sum_refresh',json('true')) ELSE body END WHERE job_id=?1 AND state='failed'", [id])?;
         tx.execute("INSERT INTO check_generations(job_id,generation) VALUES(?1,1) ON CONFLICT(job_id) DO UPDATE SET generation=generation+1",[id])?;
         tx.execute("UPDATE jobs SET state='running' WHERE id=?1", [id])?;
@@ -749,14 +814,16 @@ impl Queue {
 
     /// Operator must stop and drain the old workers before releasing destination reservations.
     pub fn cancel(&self, id: &str, workers_stopped: bool) -> Result<()> {
+        if let Some(pg) = &self.pg {
+            ensure!(workers_stopped, "drain old workers before cancellation");
+            return pg.cancel(id);
+        }
+
         ensure!(
             workers_stopped,
             "stop old workers and their subprocesses before releasing the target"
         );
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let state: String =
             tx.query_row("SELECT state FROM jobs WHERE id=?1", [id], |r| r.get(0))?;
@@ -776,11 +843,11 @@ impl Queue {
         request: &crate::upload::Request,
         now: i64,
     ) -> Result<Option<crate::upload::Checkpoint>> {
+        if let Some(pg) = &self.pg {
+            return pg.upload(request, now);
+        }
         use crate::upload::{Checkpoint, Command, Part};
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let body:Option<String>=tx.query_row("SELECT body FROM tasks WHERE id=?1 AND token=?2 AND state='running' AND deadline>?3",params![request.task_id,request.token,now],|r|r.get(0)).optional()?;
         let task: Task = serde_json::from_str(&body.context("multipart task lease lost")?)?;
@@ -872,12 +939,15 @@ impl Queue {
 /// A private planning token owns an unpublished job. Pending rows are never leased
 /// until the entire scan is validated and the job is atomically activated.
 pub(crate) struct Planning {
+    pub(crate) resumable: bool,
+    pub(crate) recovered: bool,
     queue: std::sync::Arc<Queue>,
     pub(crate) header: Plan,
     id: String,
     token: String,
     closed: bool,
     sources: usize,
+    rename_local: bool,
     deletes: usize,
     bytes: u64,
 }
@@ -896,14 +966,20 @@ impl Queue {
         tokio::task::spawn_blocking(move || {
             let id = Uuid::new_v4().to_string();
             let token = Uuid::new_v4().to_string();
-            {
-                let mut conn = queue
-                    .conn
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+            let rename_local = header.mode == Mode::MoveTo
+                && header.source_key.is_some()
+                && crate::local_names::case_rename(
+                    &header.source_scope(),
+                    &header.destination_scope(),
+                )?;
+            let resume = crate::resume::spec(&config, &header)?;
+            if let Some(pg) = &queue.pg {
+                pg.begin(&id, &token, &config, &header, resume.as_deref())?;
+            } else {
+                let mut conn = queue.sqlite()?;
                 let tx =
                     conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                Self::reserve(&tx, &config, &header)?;
+                queue.reserve(&tx, &config, &header)?;
                 tx.execute(
                     "INSERT INTO jobs VALUES(?1,?2,?3)",
                     params![
@@ -923,9 +999,15 @@ impl Queue {
                     "INSERT INTO planning_jobs VALUES(?1,?2)",
                     params![id, token],
                 )?;
+                if let Some(spec) = &resume {
+                    tx.execute("INSERT INTO scan_resume VALUES(?1,?2)", params![id, spec])?;
+                }
                 tx.commit()?;
             }
             Ok::<_, anyhow::Error>(Planning {
+                resumable: resume.is_some(),
+                recovered: false,
+                rename_local,
                 queue,
                 header,
                 id,
@@ -938,34 +1020,89 @@ impl Queue {
         })
         .await?
     }
+    fn matching_local_name(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        root: &str,
+        key: &str,
+        folded: &str,
+    ) -> Result<Option<String>> {
+        let mut stmt =
+            tx.prepare_cached("SELECT key FROM local_source_names WHERE job_id=?1 AND folded=?2")?;
+        for row in stmt.query_map(params![id, folded], |r| r.get::<_, String>(0))? {
+            let candidate = row?;
+            if crate::local_names::equivalent(Path::new(root), &candidate, key)? {
+                return Ok(Some(candidate));
+            }
+        }
+        Ok(None)
+    }
+
     fn append_manifest(
         &self,
         id: &str,
         token: &str,
         header: &Plan,
-        source: bool,
+        side: ManifestSide,
         objects: Vec<Snapshot>,
-    ) -> Result<usize> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        rename_local: bool,
+    ) -> Result<(usize, u64)> {
+        if let Some(pg) = &self.pg {
+            return pg.append(id, token, header, side, objects, rename_local);
+        }
+
+        let source = side != ManifestSide::Destination;
+        let mut bytes = 0u64;
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM planning_jobs p JOIN jobs j ON j.id=p.id WHERE p.id=?1 AND p.token=?2 AND j.state IN ('planning','scanning'))",params![id,token],|r|r.get::<_,bool>(0))?,"manifest is no longer being planned");
         let mut count = 0;
         {
             let mut key =
-                tx.prepare("INSERT INTO manifest_keys(job_id,side,key) VALUES(?1,?2,?3)")?;
+                tx.prepare("INSERT INTO manifest_keys(job_id,side,key) VALUES(?1,?2,?3) ON CONFLICT(job_id,side,key) DO NOTHING")?;
             let mut contains = tx.prepare(
                 "SELECT EXISTS(SELECT 1 FROM manifest_keys WHERE job_id=?1 AND side=0 AND key=?2)",
             )?;
             let mut insert =
                 tx.prepare("INSERT INTO tasks(job_id,body,action) VALUES(?1,?2,?3)")?;
             for object in objects {
-                key.execute(params![id, if source { 0 } else { 1 }, object.key])
-                    .context("duplicate object in manifest scan")?;
-                let missing = !source
+                if key.execute(params![id, if source { 0 } else { 1 }, object.key])? == 0 {
+                    ensure!(
+                        side == ManifestSide::UniqueSource,
+                        "duplicate object in manifest scan"
+                    );
+                    continue;
+                }
+                if source {
+                    bytes = bytes
+                        .checked_add(object.size)
+                        .context("manifest byte count overflow")?;
+                }
+                let local_tree = header.destination.remote.is_none() && header.source_key.is_none();
+                let mut missing = !source
                     && !contains.query_row(params![id, object.key], |r| r.get::<_, bool>(0))?;
+                if local_tree && (source || missing) {
+                    let folded = crate::local_names::folded(&object.key);
+                    let matched = Self::matching_local_name(
+                        &tx,
+                        id,
+                        &header.destination.root,
+                        &object.key,
+                        &folded,
+                    )?;
+                    if source {
+                        if let Some(existing) = matched {
+                            anyhow::bail!(
+                                "source names {existing} and {} identify the same destination file",
+                                object.key
+                            );
+                        }
+                        tx.prepare_cached("INSERT INTO local_source_names VALUES(?1,?2,?3)")?
+                            .execute(params![id, folded, object.key])?;
+                    } else if matched.is_some() {
+                        missing = false;
+                    }
+                }
                 let check_extra =
                     missing && header.source_key.is_none() && header.mode == Mode::Check;
                 if check_extra && header.transfer.check.is_none() {
@@ -976,6 +1113,9 @@ impl Queue {
                 let delete = missing && header.source_key.is_none() && header.mode == Mode::Sync;
                 if source || delete || check_extra {
                     let mut task = header.object_task(object, delete);
+                    if rename_local {
+                        task.action = Action::RenameLocal;
+                    }
                     if check_extra {
                         task.action = Action::CheckExtra;
                     }
@@ -987,6 +1127,7 @@ impl Queue {
                         Action::SumMissing => "sum_missing",
                         Action::Delete => "delete",
                         Action::MoveCopy => "move_copy",
+                        Action::RenameLocal => "rename_local",
                         Action::RemoveSource => unreachable!(),
                     };
                     insert.execute(params![id, serde_json::to_string(&task)?, action])?;
@@ -995,16 +1136,17 @@ impl Queue {
             }
         }
         tx.commit()?;
-        Ok(count)
+        Ok((count, bytes))
     }
     fn abort_planning(&self, id: &str, token: &str) -> Result<()> {
         self.fail_scan(id, token, "scan interrupted or did not finish")
     }
     fn fail_scan(&self, id: &str, token: &str, error: &str) -> Result<()> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        if let Some(pg) = &self.pg {
+            return pg.fail_scan(id, token, error);
+        }
+
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let owns: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM planning_jobs WHERE id=?1 AND token=?2)",
@@ -1042,16 +1184,128 @@ impl Queue {
         tx.commit()?;
         Ok(())
     }
+    /// Old databases may already contain delete tasks produced by a prior
+    /// planner. Check those persisted decisions before letting workers claim.
+    pub(crate) fn recover(&self, config: &Config) -> Result<()> {
+        if let Some(pg) = &self.pg {
+            return pg.recover(config);
+        }
+
+        if !config.resume_scans {
+            let conn = self.sqlite()?;
+            ensure!(
+                !conn.query_row("SELECT EXISTS(SELECT 1 FROM scan_resume)", [], |r| r
+                    .get::<_, bool>(0))?,
+                "queue has unfinished resumable jobs; restart master with --resume-scans"
+            );
+        }
+        self.recover_planning()?;
+        let mut conn = self.sqlite()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version == 0 {
+            let mut jobs = tx.prepare("SELECT id,plan FROM jobs WHERE state IN ('running','failed') AND NOT EXISTS(SELECT 1 FROM scan_errors WHERE job_id=jobs.id)")?;
+            for row in
+                jobs.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            {
+                let (id, json) = row?;
+                let plan: Plan = serde_json::from_str(&json)?;
+                if let Some(reason) = Self::legacy_plan_error(&tx, config, &id, &plan)? {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO scan_errors VALUES(?1,?2)",
+                        params![id, reason],
+                    )?;
+                    tx.execute("UPDATE jobs SET state='failed' WHERE id=?1", [&id])?;
+                    tx.execute("UPDATE tasks SET state='cancelled',token=NULL,deadline=NULL,error=?2 WHERE job_id=?1 AND state IN ('pending','running')",params![id,reason])?;
+                }
+            }
+            drop(jobs);
+            tx.pragma_update(None, "user_version", 1)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn legacy_plan_error(
+        tx: &rusqlite::Transaction<'_>,
+        config: &Config,
+        id: &str,
+        plan: &Plan,
+    ) -> Result<Option<&'static str>> {
+        if plan.mode.is_move()
+            && (plan.source.remote.is_none() && plan.destination.remote.is_none()
+                || config.is_bridge(&plan.source) && config.is_bridge(&plan.destination))
+            && config.endpoints_overlap(&plan.source_scope(), &plan.destination_scope())?
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND action='rename_local')",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(Some(
+                "saved move paths overlap; cancel and resubmit with the corrected planner",
+            ));
+        }
+        if plan.mode == Mode::Sync && plan.source.remote.is_some() &&
+            tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND action='copy') AND EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND action='delete' AND state!='done') AND (json_type(?2,'$.inventory')='object' OR EXISTS(SELECT 1 FROM scan_inputs WHERE job_id=?1 AND json_extract(metadata,'$.kind')='manifest'))",
+                params![id,serde_json::to_string(plan)?],|r|r.get::<_,Option<bool>>(0))?.unwrap_or(false) {
+            return Ok(Some("saved empty inventory has no verified source bucket; cancel and resubmit its Manifest"));
+        }
+        if plan.destination.remote.is_some()
+            || plan.source_key.is_some()
+            || plan.mode == Mode::Check
+        {
+            return Ok(None);
+        }
+        // Rebuild from task bodies, which exist for both old materialized and
+        // streamed jobs. Page through SQLite rather than retaining the manifest.
+        let mut sources = tx.prepare("SELECT json_extract(body,'$.object.key') FROM tasks WHERE job_id=?1 AND action IN ('copy','move_copy')")?;
+        for row in sources.query_map([id], |r| r.get::<_, String>(0))? {
+            let key = row?;
+            let folded = crate::local_names::folded(&key);
+            if Self::matching_local_name(tx, id, &plan.destination.root, &key, &folded)?
+                .is_some_and(|other| other != key)
+            {
+                return Ok(Some(
+                    "saved source names collide at the destination; cancel and resubmit",
+                ));
+            }
+            tx.prepare_cached("INSERT OR IGNORE INTO local_source_names VALUES(?1,?2,?3)")?
+                .execute(params![id, folded, key])?;
+        }
+        let mut deletes = tx.prepare("SELECT json_extract(body,'$.object.key') FROM tasks WHERE job_id=?1 AND action='delete' AND state!='done'")?;
+        for row in deletes.query_map([id], |r| r.get::<_, String>(0))? {
+            let key = row?;
+            if Self::matching_local_name(
+                tx,
+                id,
+                &plan.destination.root,
+                &key,
+                &crate::local_names::folded(&key),
+            )?
+            .is_some()
+            {
+                return Ok(Some(
+                    "saved deletion targets a source name; cancel and resubmit the sync",
+                ));
+            }
+        }
+        Ok(None)
+    }
+
     /// Call once when the single coordinator starts, before accepting requests.
     pub fn recover_planning(&self) -> Result<usize> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute("INSERT OR REPLACE INTO scan_errors SELECT p.id,'master stopped during streaming scan; resubmit to rescan' FROM planning_jobs p JOIN streaming_jobs s ON s.job_id=p.id",[])?;
-        tx.execute("UPDATE tasks SET state='cancelled',token=NULL,deadline=NULL,error='master stopped during streaming scan' WHERE state='pending' AND job_id IN (SELECT id FROM planning_jobs WHERE id IN (SELECT job_id FROM streaming_jobs))",[])?;
-        tx.execute("UPDATE jobs SET state='failed' WHERE id IN (SELECT id FROM planning_jobs WHERE id IN (SELECT job_id FROM streaming_jobs)) AND state!='cancelled'",[])?;
+        tx.execute(
+            "DELETE FROM scan_resume WHERE job IN (SELECT id FROM jobs WHERE state!='scanning')",
+            [],
+        )?;
+        tx.execute("UPDATE scan_progress SET seen=0", [])?;
+        tx.execute("UPDATE scan_inputs SET state='failed' WHERE state='reading' AND job_id IN (SELECT id FROM planning_jobs WHERE id NOT IN (SELECT job FROM scan_resume))", [])?;
+        tx.execute("INSERT OR REPLACE INTO scan_errors SELECT p.id,'master stopped during streaming scan; resubmit to rescan' FROM planning_jobs p JOIN streaming_jobs s ON s.job_id=p.id WHERE p.id NOT IN (SELECT job FROM scan_resume)",[])?;
+        tx.execute("UPDATE tasks SET state='cancelled',token=NULL,deadline=NULL,error='master stopped during streaming scan' WHERE state='pending' AND job_id IN (SELECT id FROM planning_jobs WHERE id IN (SELECT job_id FROM streaming_jobs) AND id NOT IN (SELECT job FROM scan_resume))",[])?;
+        tx.execute("UPDATE jobs SET state='failed' WHERE id IN (SELECT id FROM planning_jobs WHERE id IN (SELECT job_id FROM streaming_jobs) AND id NOT IN (SELECT job FROM scan_resume)) AND state!='cancelled'",[])?;
         tx.execute("UPDATE tasks SET state='cancelled',error='coordinator stopped during manifest scan' WHERE state='pending' AND job_id IN (SELECT id FROM jobs WHERE state='planning')",[])?;
         let count = tx.execute(
             "UPDATE jobs SET state='cancelled' WHERE state='planning'",
@@ -1080,7 +1334,7 @@ impl Planning {
         let id = self.id.clone();
         let token = self.token.clone();
         tokio::task::spawn_blocking(move||{
-            let mut conn=queue.conn.lock().map_err(|_|anyhow::anyhow!("queue poisoned"))?;
+            let mut conn=queue.sqlite()?;
             let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM planning_jobs p JOIN jobs j ON j.id=p.id WHERE p.id=?1 AND p.token=?2 AND j.state IN ('planning','scanning'))",params![id,token],|r|r.get::<_,bool>(0))?,"SUM manifest is no longer being planned");
             let result=operation(&tx,&header,&id)?;tx.commit()?;Ok(result)
@@ -1156,23 +1410,27 @@ impl Planning {
         Ok(())
     }
     pub(crate) async fn append(&mut self, source: bool, objects: Vec<Snapshot>) -> Result<()> {
-        let bytes = if source {
-            objects.iter().try_fold(0u64, |sum, item| {
-                sum.checked_add(item.size)
-                    .context("manifest byte count overflow")
-            })?
+        let side = if source {
+            ManifestSide::Source
         } else {
-            0
+            ManifestSide::Destination
         };
+        self.append_batch(side, objects).await
+    }
+    pub(crate) async fn append_unique(&mut self, objects: Vec<Snapshot>) -> Result<()> {
+        self.append_batch(ManifestSide::UniqueSource, objects).await
+    }
+    async fn append_batch(&mut self, side: ManifestSide, objects: Vec<Snapshot>) -> Result<()> {
         let queue = self.queue.clone();
         let id = self.id.clone();
         let token = self.token.clone();
         let header = self.header.clone();
-        let count = tokio::task::spawn_blocking(move || {
-            queue.append_manifest(&id, &token, &header, source, objects)
+        let rename_local = self.rename_local;
+        let (count, bytes) = tokio::task::spawn_blocking(move || {
+            queue.append_manifest(&id, &token, &header, side, objects, rename_local)
         })
         .await??;
-        if source {
+        if side != ManifestSide::Destination {
             self.sources = self
                 .sources
                 .checked_add(count)
@@ -1193,7 +1451,11 @@ impl Planning {
         self.header.bytes = self.bytes;
         let tasks = self
             .sources
-            .checked_mul(if self.header.mode.is_move() { 2 } else { 1 })
+            .checked_mul(if self.header.mode.is_move() && !self.rename_local {
+                2
+            } else {
+                1
+            })
             .and_then(|n| n.checked_add(self.deletes))
             .context("manifest task count overflow")?;
         let queue = self.queue.clone();
@@ -1201,9 +1463,10 @@ impl Planning {
         let token = self.token.clone();
         let header = self.header.clone();
         tokio::task::spawn_blocking(move ||->Result<()> {
-            let mut conn=queue.conn.lock().map_err(|_|anyhow::anyhow!("queue poisoned"))?;
+            if let Some(pg)=&queue.pg {return pg.finish_scan(&id,&token,&header);}
+            let mut conn=queue.sqlite()?;
             let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let changed=tx.execute("UPDATE jobs SET plan=?1,state=?2 WHERE id=?3 AND state IN ('planning','scanning') AND EXISTS(SELECT 1 FROM planning_jobs p WHERE p.id=jobs.id AND p.token=?4)",params![serde_json::to_string(&header)?,if tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND state='failed')",[&id],|r|r.get::<_,bool>(0))? {"failed"} else if !tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND state!='done')",[&id],|r|r.get::<_,bool>(0))? {"succeeded"} else {"running"},id,token])?;
+            let changed=tx.execute("UPDATE jobs SET plan=?1,state=?2 WHERE id=?3 AND state IN ('planning','scanning') AND EXISTS(SELECT 1 FROM planning_jobs p WHERE p.id=jobs.id AND p.token=?4)",params![serde_json::to_string(&header)?,if tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE job_id=?1 AND state='failed')",[&id],|r|r.get::<_,bool>(0))? {"failed"} else if !tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks INDEXED BY task_unfinished WHERE job_id=?1 AND state!='done')",[&id],|r|r.get::<_,bool>(0))? {"succeeded"} else {"running"},id,token])?;
             ensure!(changed==1,"manifest is no longer being planned");
             tx.execute("DELETE FROM sum_entries WHERE job_id=?1",[&id])?;
             tx.execute("DELETE FROM planning_jobs WHERE id=?1",[id])?;tx.commit()?;Ok(())
@@ -1244,7 +1507,7 @@ impl Planning {
 }
 impl Drop for Planning {
     fn drop(&mut self) {
-        if self.closed {
+        if self.closed || self.resumable {
             return;
         }
         let queue = self.queue.clone();
@@ -1272,10 +1535,12 @@ impl Planning {
 impl Queue {
     pub(crate) fn set_live_limits(&self, settings: &crate::live::Settings) -> Result<()> {
         settings.validate()?;
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        if let Some(pg) = &self.pg {
+            pg.limits(settings)?;
+            self.governor.configure(settings.adaptive.clone(), 8);
+            return Ok(());
+        }
+        let mut conn = self.sqlite()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM job_limits", [])?;
         if let Some(limit) = settings.job_transfers {
@@ -1290,14 +1555,16 @@ impl Queue {
             }
         }
         tx.commit()?;
+        self.governor.configure(settings.adaptive.clone(), 8);
         Ok(())
     }
     pub(crate) fn release(&self, id: i64, token: &str, now: i64) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
-        Ok(conn.execute("UPDATE tasks SET state='pending',attempts=MAX(attempts-1,0),token=NULL,deadline=NULL,ready=0 WHERE id=?1 AND token=?2 AND state='running' AND deadline>?3",params![id,token,now])?==1)
+        if let Some(pg) = &self.pg {
+            return pg.release(id, token, now);
+        }
+
+        let conn = self.sqlite()?;
+        Ok(conn.execute("UPDATE tasks SET state='pending',attempts=MAX(attempts-1,0),token=NULL,deadline=NULL,ready=0 WHERE id=?1 AND token=?2 AND publishing=0 AND state='running' AND deadline>?3",params![id,token,now])?==1)
     }
 }
 
@@ -1310,18 +1577,20 @@ impl Queue {
         metadata: Option<&str>,
         rows: u64,
     ) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        if let Some(pg) = &self.pg {
+            return pg.input(job, path, state, metadata, rows);
+        }
+
+        let conn = self.sqlite()?;
         conn.execute("INSERT INTO scan_inputs(job_id,path,state,metadata,rows) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(job_id,path) DO UPDATE SET state=excluded.state,metadata=COALESCE(excluded.metadata,scan_inputs.metadata),rows=excluded.rows",params![job,path,state,metadata,rows as i64])?;
         Ok(())
     }
     pub(crate) fn referenced(&self, job: &str, path: &str, insert: bool) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        if let Some(pg) = &self.pg {
+            return pg.referenced(job, path, insert);
+        }
+
+        let conn = self.sqlite()?;
         if insert {
             conn.execute(
                 "INSERT OR IGNORE INTO scan_refs VALUES(?1,?2)",
@@ -1335,28 +1604,19 @@ impl Queue {
         )?)
     }
     pub(crate) fn deferred_input(&self, job: &str) -> Result<Option<(String, String)>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        if let Some(pg) = &self.pg {
+            return pg.deferred(job);
+        }
+
+        let conn = self.sqlite()?;
         Ok(conn.query_row("SELECT path,metadata FROM scan_inputs WHERE job_id=?1 AND state='deferred' ORDER BY path LIMIT 1",[job],|r|Ok((r.get(0)?,r.get(1)?))).optional()?)
     }
-    pub(crate) fn source_seen(&self, job: &str, key: &str) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
-        Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM manifest_keys WHERE job_id=?1 AND side=0 AND key=?2)",
-            params![job, key],
-            |r| r.get(0),
-        )?)
-    }
     pub(crate) fn inputs_page(&self, job: &str, after: &str) -> Result<serde_json::Value> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue poisoned"))?;
+        if let Some(pg) = &self.pg {
+            return pg.inputs_page(job, after);
+        }
+
+        let conn = self.sqlite()?;
         let mut stmt=conn.prepare("SELECT path,state,metadata,rows FROM scan_inputs WHERE job_id=?1 AND path>?2 ORDER BY path LIMIT 129")?;
         let mut rows = stmt
             .query_map(params![job, after], |r| {
@@ -1389,18 +1649,229 @@ impl Planning {
     pub(crate) fn job_id(&self) -> &str {
         &self.id
     }
-    pub(crate) async fn append_unique(&mut self, objects: Vec<Snapshot>) -> Result<()> {
-        let mut seen = std::collections::HashSet::new();
-        let mut batch = Vec::new();
-        for object in objects {
-            if seen.insert(object.key.clone()) && !self.queue.source_seen(&self.id, &object.key)? {
-                batch.push(object);
-            }
+}
+
+impl Queue {
+    pub(crate) fn validate_outcome(
+        task: &Task,
+        error: Option<&str>,
+        outcome: &crate::comparison::Outcome,
+    ) -> Result<()> {
+        let receipt = outcome.receipt.as_ref();
+        let compared = outcome.comparison_receipt.as_ref();
+        let skipped = outcome.skipped;
+        if task.transfer.check.as_ref().is_some_and(|s| s.reports) {
+            outcome
+                .check_result
+                .as_ref()
+                .context("structured check result missing")?
+                .validate(task, error)?;
+        } else {
+            ensure!(
+                outcome.check_result.is_none(),
+                "check result supplied for legacy or non-check task"
+            );
         }
-        if !batch.is_empty() {
-            self.append(true, batch).await?;
+        if task.action == Action::MoveCopy && error.is_none() {
+            if let Some(receipt) = receipt {
+                ensure!(
+                    compared.is_none() && !skipped,
+                    "verified move has inconsistent outcome fields"
+                );
+                receipt.validate(task.object.size)?;
+            } else if let Some(compared) = compared {
+                ensure!(
+                    skipped,
+                    "comparison move must mark the skipped data transfer"
+                );
+                compared.validate(task)?;
+            } else {
+                ensure!(
+                    skipped && task.transfer.ignore_existing,
+                    "successful move copy requires a verification, comparison proof or ignore-existing skip"
+                );
+            }
+        } else {
+            if task.transfer.file_jobs.is_some() && task.action == Action::Copy && error.is_none() {
+                if let Some(receipt) = receipt {
+                    ensure!(
+                        !skipped && compared.is_none(),
+                        "filesystem copy receipt conflicts with a skip"
+                    );
+                    receipt.validate(task.object.size)?;
+                } else {
+                    ensure!(
+                        skipped,
+                        "filesystem copy needs verified bytes or a valid skip"
+                    );
+                }
+            } else {
+                ensure!(
+                    receipt.is_none(),
+                    "receipt supplied for an invalid task phase or failed copy"
+                );
+            }
+            if let Some(compared) = compared {
+                ensure!(
+                    task.transfer.native_default
+                        && task.action == Action::Copy
+                        && error.is_none()
+                        && skipped,
+                    "comparison receipt supplied for an invalid task phase"
+                );
+                compared.validate(task)?;
+            }
+            ensure!(
+                !skipped
+                    || (error.is_none()
+                        && task.action == Action::Copy
+                        && (task.transfer.native_default
+                            || task.transfer.ignore_existing
+                            || task.transfer.size_only
+                            || task.transfer.update
+                            || task.transfer.extended())
+                        && (!task.transfer.ignore_times || task.transfer.ignore_existing)),
+                "skipped outcome requires an effective skip policy"
+            );
         }
         Ok(())
+    }
+}
+
+impl Queue {
+    pub(crate) fn check_overlap(config: &Config, plan: &Plan, old: &Plan) -> Result<()> {
+        let conflict =
+            |a: &Endpoint, b: &Endpoint| -> Result<bool> { config.endpoints_overlap(a, b) };
+        ensure!(
+            !conflict(&plan.destination_scope(), &old.destination_scope())?
+                && !conflict(&plan.destination_scope(), &old.source_scope())?
+                && !conflict(&plan.source_scope(), &old.destination_scope())?
+                && (!(plan.mode.is_move() || old.mode.is_move())
+                    || !conflict(&plan.source_scope(), &old.source_scope())?),
+            "job overlaps a reserved endpoint"
+        );
+        Ok(())
+    }
+}
+
+pub(crate) type SavedScan = (String, String, String, String, i64, i64);
+impl Queue {
+    pub(crate) fn unfinished(self: &std::sync::Arc<Self>) -> Result<Vec<(Planning, String)>> {
+        let rows: Vec<SavedScan> = if let Some(pg) = &self.pg {
+            pg.unfinished()?
+        } else {
+            let db = self.sqlite()?;
+            let mut query=db.prepare("SELECT j.id,p.token,j.plan,r.spec,count(t.id),coalesce(sum(json_extract(t.body,'$.object.size')),0)
+              FROM scan_resume r JOIN jobs j ON j.id=r.job JOIN planning_jobs p ON p.id=j.id
+              LEFT JOIN tasks t ON t.job_id=j.id WHERE j.state='scanning' GROUP BY j.id")?;
+            query
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        rows.into_iter()
+            .map(|(id, token, plan, spec, sources, bytes)| {
+                Ok((
+                    Planning {
+                        queue: self.clone(),
+                        id,
+                        token,
+                        header: serde_json::from_str(&plan)?,
+                        closed: false,
+                        resumable: true,
+                        recovered: true,
+                        rename_local: false,
+                        deletes: 0,
+                        sources: sources.try_into()?,
+                        bytes: bytes.try_into()?,
+                    },
+                    spec,
+                ))
+            })
+            .collect()
+    }
+}
+impl Planning {
+    // Progress can lag an inserted batch, never precede it. Recovery replays
+    // an uncheckpointed batch with the unique source key constraint.
+    pub(crate) fn progress(&self, path: &str, value: Option<&str>) -> Result<Option<String>> {
+        if !self.resumable {
+            return Ok(None);
+        }
+        if let Some(pg) = &self.queue.pg {
+            return pg.progress(&self.id, path, value);
+        }
+        let db = self.queue.sqlite()?;
+        if let Some(data) = value {
+            db.execute("INSERT INTO scan_progress VALUES(?1,?2,?3,1) ON CONFLICT(job,path) DO UPDATE SET value=excluded.value,seen=1",params![self.id,path,data])?;
+            Ok(None)
+        } else {
+            Ok(db
+                .query_row(
+                    "SELECT value FROM scan_progress WHERE job=?1 AND path=?2",
+                    params![self.id, path],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        }
+    }
+    pub(crate) fn verify_inputs(&self) -> Result<()> {
+        if !self.resumable {
+            return Ok(());
+        }
+        let missing = if let Some(pg) = &self.queue.pg {
+            pg.missing(&self.id)?
+        } else {
+            let db = self.queue.sqlite()?;
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM scan_progress WHERE job=?1 AND seen=0)",
+                [&self.id],
+                |r| r.get(0),
+            )?
+        };
+        ensure!(
+            !missing,
+            "a previously scanned input disappeared during recovery"
+        );
+        Ok(())
+    }
+}
+
+impl Queue {
+    pub(crate) fn metrics(&self) -> Result<String> {
+        let samples = if let Some(pg) = &self.pg {
+            pg.metrics()?
+        } else {
+            let db = self.sqlite()?;
+            let mut stmt=db.prepare("SELECT j.id,j.state,m.started,m.updated,m.total,m.running,m.done,m.failed,m.bytes,m.skipped,m.scanned
+           FROM job_metrics m JOIN jobs j ON m.job=j.id ORDER BY j.id")?;
+            stmt.query_map([], |r| {
+                Ok(crate::metrics::Sample {
+                    job: r.get(0)?,
+                    state: r.get(1)?,
+                    started: r.get(2)?,
+                    updated: r.get(3)?,
+                    total: r.get(4)?,
+                    running: r.get(5)?,
+                    done: r.get(6)?,
+                    failed: r.get(7)?,
+                    bytes: r.get(8)?,
+                    skipped: r.get(9)?,
+                    scanned: r.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let (cap, throttles) = self.governor.stats();
+        Ok(crate::metrics::render(&samples, cap, throttles))
     }
 }
 

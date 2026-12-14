@@ -16,7 +16,7 @@ pub(crate) enum Captured {
 #[derive(Debug)]
 pub(crate) struct AzureConnector;
 #[derive(Debug)]
-pub(crate) struct S3Connector;
+pub(crate) struct S3Connector(pub(crate) crate::adaptive::Governor);
 #[derive(Clone)]
 pub(crate) struct S3Properties(pub http::HeaderMap);
 impl std::fmt::Debug for S3Properties {
@@ -28,16 +28,30 @@ impl HttpConnector for S3Connector {
     fn connect(&self, options: &ClientOptions) -> object_store::Result<HttpClient> {
         Ok(HttpClient::new(S3Client(
             ReqwestConnector::default().connect(options)?,
+            self.0.clone(),
         )))
     }
 }
 #[derive(Debug)]
-struct S3Client(HttpClient);
+struct S3Client(HttpClient, crate::adaptive::Governor);
 #[async_trait::async_trait]
 impl HttpService for S3Client {
     async fn call(&self, request: HttpRequest) -> std::result::Result<HttpResponse, HttpError> {
         let head = request.method() == http::Method::HEAD;
+        let listing = request
+            .uri()
+            .query()
+            .is_some_and(|q| q.split('&').any(|v| v.starts_with("list-type=")));
+        let _permit = if listing {
+            Some(self.1.acquire().await)
+        } else {
+            None
+        };
+        let start = std::time::Instant::now();
         let mut response = self.0.execute(request).await?;
+        if head || listing || !response.status().is_success() {
+            self.1.observe(response.status().as_u16(), start.elapsed());
+        }
         if head && response.status().is_success() {
             let mut headers = http::HeaderMap::new();
             for name in [

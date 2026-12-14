@@ -30,7 +30,11 @@ pub async fn plan(
     let config_digest = header.config_digest.clone();
     let via_bridge = config.is_bridge(&selected.endpoint) || config.is_bridge(&target.endpoint);
     let sources = crate::source::objects(config, &selected, via_bridge).await?;
-    let mut destinations = if let Some(key) = &target.file {
+    // Copy and move workers compare only selected keys. Listing the entire
+    // destination here would also require unrelated bucket LIST permission.
+    let mut destinations = if !matches!(mode, Mode::Sync | Mode::Check) {
+        vec![]
+    } else if let Some(key) = &target.file {
         crate::source::stat(config, &target.endpoint, key, via_bridge)
             .await?
             .into_iter()
@@ -58,7 +62,27 @@ pub async fn plan(
         }
         destinations = filtered;
     }
-    let keys: HashSet<_> = sources.iter().map(|s| s.key.clone()).collect();
+    let mut keys = HashSet::new();
+    let mut local_names: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let local_tree = target.endpoint.remote.is_none() && selected.file.is_none();
+    let root = std::path::Path::new(&target.endpoint.root);
+    for item in &sources {
+        crate::manifest::validate_source_name(config, &selected.endpoint, via_bridge, &item.key)?;
+        keys.insert(item.key.clone());
+        if local_tree {
+            let candidates = local_names
+                .entry(crate::local_names::folded(&item.key))
+                .or_default();
+            for other in candidates.iter() {
+                ensure!(
+                    !crate::local_names::equivalent(root, other, &item.key)?,
+                    "source names {other} and {} identify the same destination file",
+                    item.key
+                );
+            }
+            candidates.push(item.key.clone());
+        }
+    }
     let bytes = sources.iter().try_fold(0u64, |sum, s| {
         sum.checked_add(s.size).context("size overflow")
     })?;
@@ -67,6 +91,9 @@ pub async fn plan(
     } else {
         None
     };
+    let rename_local = mode == Mode::MoveTo
+        && selected.file.is_some()
+        && crate::local_names::case_rename(&selected.scope(), &target.scope())?;
     let mut tasks: Vec<_> = sources
         .into_iter()
         .map(|object| Task {
@@ -80,6 +107,8 @@ pub async fn plan(
             object,
             action: if mode == Mode::Check {
                 Action::Check
+            } else if rename_local {
+                Action::RenameLocal
             } else if mode.is_move() {
                 Action::MoveCopy
             } else {
@@ -90,6 +119,21 @@ pub async fn plan(
     // A single-file source limits both sides to the selected name, just like Rclone's file filter.
     if selected.file.is_none() {
         for object in destinations {
+            if local_tree
+                && !keys.contains(&object.key)
+                && let Some(candidates) = local_names.get(&crate::local_names::folded(&object.key))
+            {
+                let mut matched = false;
+                for other in candidates {
+                    if crate::local_names::equivalent(root, other, &object.key)? {
+                        matched = true;
+                        break;
+                    }
+                }
+                if matched {
+                    continue;
+                }
+            }
             if !keys.contains(&object.key) {
                 match mode {
                     Mode::Sync => tasks.push(Task {
@@ -209,7 +253,10 @@ pub(crate) async fn prepare(
             .check
             .as_ref()
             .is_some_and(|s| s.checkfile.is_some())
-            || !config.endpoints_overlap(&source, &destination)?,
+            || !config.endpoints_overlap(&source, &destination)?
+            || mode == Mode::MoveTo
+                && selected.file.is_some()
+                && crate::local_names::case_rename(&source, &destination)?,
         "source and destination must not overlap"
     );
     let header = Plan {
@@ -355,6 +402,7 @@ pub(crate) async fn execute_with_journal(
         match dst.head(&key).await {
             Ok(meta) => {
                 unchanged(&task.object, &meta)?;
+                crate::cluster::before_publish().await?;
                 dst.delete(&key).await?;
             }
             Err(object_store::Error::NotFound { .. }) => (),
@@ -385,6 +433,7 @@ pub(crate) async fn execute_with_journal(
                     tokio::try_join!(digest(&src, &key), digest(&dst, &destination_key))?;
                 unchanged(&task.object, &src.head(&key).await?)?;
                 if source_hash == target_hash {
+                    crate::cluster::before_publish().await?;
                     crate::comparison::preserve_local_time(task, false)?;
                     return Ok(crate::comparison::Outcome::verified(CopyReceipt {
                         size: source_hash.0,
@@ -467,6 +516,10 @@ pub(crate) async fn execute_with_journal(
             return Err(e);
         }
     };
+    if let Err(error) = crate::cluster::before_publish().await {
+        let _ = writer.abort().await;
+        return Err(error);
+    }
     writer.shutdown().await?;
     ensure!(
         expected == digest(&dst, &destination_key).await?,

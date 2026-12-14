@@ -43,6 +43,7 @@ fn features(default_comparison: bool) -> WorkerFeatures {
         extended_hashes: false,
         obs: false,
         file_jobs: false,
+        local_rename: false,
     }
 }
 #[tokio::test]

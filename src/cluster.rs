@@ -17,6 +17,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 #[derive(Clone)]
 struct App {
+    local_job: Option<String>,
     queue: Arc<Queue>,
     config: Config,
     token: Arc<String>,
@@ -415,6 +416,12 @@ async fn submit(
             "filtered submission protocol 3 required".into(),
         ));
     }
+    if app.queue.pg.is_some() && input.mode == Mode::Check {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "PostgreSQL queue currently supports migration jobs; use SQLite for check/SUM".into(),
+        ));
+    }
     let mut config = app.config.clone();
     config.filter = crate::filter::Filter::new(input.filters).map_err(internal)?;
     config.transfer = input.transfer;
@@ -469,6 +476,19 @@ async fn submit(
     .map(Json)
     .map_err(internal)
 }
+async fn metrics(State(app): State<App>) -> Response {
+    match tokio::task::spawn_blocking(move || app.queue.metrics()).await {
+        Ok(Ok(body)) => (
+            [(
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            )],
+            body,
+        )
+            .into_response(),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, "queue metrics unavailable").into_response(),
+    }
+}
 async fn status(State(app): State<App>, Path(id): Path<String>) -> ApiResult<JobStatus> {
     app.queue.status(&id).map(Json).map_err(internal)
 }
@@ -489,6 +509,9 @@ fn worker_features(
         ));
     }
     Ok(crate::queue::WorkerFeatures {
+        local_rename: headers
+            .get("x-rustclone-local-rename")
+            .is_some_and(|v| v == "1"),
         file_jobs: headers
             .get("x-rustclone-file-jobs")
             .is_some_and(|v| v == "1"),
@@ -536,15 +559,26 @@ struct LeaseKey {
     token: String,
 }
 async fn claim(State(app): State<App>, headers: HeaderMap) -> ApiResult<Claimed> {
+    if app.config.strict_fencing
+        && headers
+            .get("x-rustclone-publication")
+            .is_none_or(|v| v != "1")
+    {
+        return Err((
+            StatusCode::UPGRADE_REQUIRED,
+            "publication protocol 1 required".into(),
+        ));
+    }
     let features = worker_features(&headers)?;
     let mut leases = app
         .queue
-        .claim_partition(
+        .claim_partition_for(
             now_ms(),
             features,
             features.file_jobs
                 && !app.control.configured
                 && !headers.contains_key("x-rustclone-live"),
+            app.local_job.as_deref(),
         )
         .map_err(internal)?
         .into_iter();
@@ -555,6 +589,16 @@ async fn claim(State(app): State<App>, headers: HeaderMap) -> ApiResult<Claimed>
     }))
 }
 async fn partition(State(app): State<App>, headers: HeaderMap) -> ApiResult<PartitionClaimed> {
+    if app.config.strict_fencing
+        && headers
+            .get("x-rustclone-publication")
+            .is_none_or(|v| v != "1")
+    {
+        return Err((
+            StatusCode::UPGRADE_REQUIRED,
+            "publication protocol 1 required".into(),
+        ));
+    }
     let features = worker_features(&headers)?;
     if !features.file_jobs {
         return Err((
@@ -565,10 +609,11 @@ async fn partition(State(app): State<App>, headers: HeaderMap) -> ApiResult<Part
     Ok(Json(PartitionClaimed {
         leases: app
             .queue
-            .claim_partition(
+            .claim_partition_for(
                 now_ms(),
                 features,
                 !app.control.configured && !headers.contains_key("x-rustclone-live"),
+                app.local_job.as_deref(),
             )
             .map_err(internal)?,
         lease_ms: app.queue.lease_ms,
@@ -585,9 +630,11 @@ async fn partition_heartbeat(
         ));
     }
     let now = now_ms();
-    keys.iter()
-        .map(|key| app.queue.heartbeat(key.task_id, &key.token, now))
-        .collect::<Result<Vec<_>>>()
+    app.queue
+        .heartbeat_partition(
+            keys.iter().map(|key| (key.task_id, key.token.as_str())),
+            now,
+        )
         .map(Json)
         .map_err(internal)
 }
@@ -598,6 +645,8 @@ struct RuntimeQuery {
 }
 #[derive(Debug, Serialize, Deserialize)]
 struct RuntimeReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adaptive: Option<crate::adaptive::Policy>,
     configured: bool,
     worker_transfers: Option<usize>,
     worker_override: Option<usize>,
@@ -630,6 +679,7 @@ async fn runtime_limits(
     }
     let settings = app.control.settings();
     Ok(Json(RuntimeReply {
+        adaptive: settings.adaptive.clone(),
         configured: app.control.configured,
         worker_transfers: settings.worker_transfers,
         worker_override: settings.worker(&query.worker_id),
@@ -642,6 +692,43 @@ async fn release(State(app): State<App>, Json(key): Json<LeaseKey>) -> ApiResult
         .map(Json)
         .map_err(internal)
 }
+async fn publish(State(app): State<App>, Json(key): Json<LeaseKey>) -> ApiResult<bool> {
+    if !app
+        .queue
+        .publish(key.task_id, &key.token, now_ms())
+        .map_err(internal)?
+    {
+        return Err((StatusCode::CONFLICT, "publication lease lost".into()));
+    }
+    Ok(Json(true))
+}
+
+// The permit is requested by the executing future at the mutation point.
+// Direct library calls do not have a coordinator or a lease.
+tokio::task_local! { static WRITER: (Client, LeaseKey); }
+pub(crate) async fn before_publish() -> Result<()> {
+    if let Ok((client, key)) = WRITER.try_with(|(c, k)| {
+        (
+            c.clone(),
+            LeaseKey {
+                task_id: k.task_id,
+                token: k.token.clone(),
+            },
+        )
+    }) {
+        let path = if client.fencing {
+            "/v1/publish"
+        } else {
+            "/v1/heartbeat"
+        };
+        ensure!(
+            client.post::<_, bool>(path, &key).await?,
+            "publication refused"
+        );
+    }
+    Ok(())
+}
+
 async fn heartbeat(State(app): State<App>, Json(input): Json<Report>) -> ApiResult<bool> {
     if !app
         .queue
@@ -721,6 +808,7 @@ pub fn router(queue: Arc<Queue>, config: Config, token: String) -> Router {
         token,
         control,
         Arc::new(crate::pipeline::Scans::default()),
+        None,
     )
 }
 pub(crate) fn router_controlled(
@@ -729,8 +817,10 @@ pub(crate) fn router_controlled(
     token: String,
     control: crate::live::Control,
     scans: Arc<crate::pipeline::Scans>,
+    local_job: Option<String>,
 ) -> Router {
     let app = App {
+        local_job,
         queue,
         config,
         token: Arc::new(token),
@@ -740,10 +830,11 @@ pub(crate) fn router_controlled(
     Router::new()
         .route(
             "/v1/capabilities",
-            get(|| async {
-                Json(serde_json::json!({"submission_protocol":3,"worker_protocol":2,"move_submission_protocol":4,"move_worker_protocol":3,"advanced_filter_submission_protocol":5,"resumable_upload_protocol":1,"resumable_worker_protocol":4,"crypt_submission_protocol":6,"crypt_worker_feature":1,"transfer_submission_protocol":7,"transfer_worker_feature":1,"update_submission_protocol":8,"update_worker_feature":1,"comparison_submission_protocol":9,"comparison_worker_feature":1,"stored_hash_submission_protocol":10,"stored_hash_worker_feature":1,"cloud_hash_submission_protocol":11,"cloud_hash_worker_feature":1,"check_submission_protocol":12,"check_worker_feature":1,"check_report_submission_protocol":13,"check_report_worker_feature":1,"check_report_export_protocol":1,"sum_submission_protocol":14,"sum_worker_feature":1,"default_comparison_submission_protocol":15,"default_comparison_worker_feature":1,"extended_hash_submission_protocol":16,"extended_hash_worker_feature":1,"inventory_submission_protocol":17,"obs_submission_protocol":17,"obs_worker_feature":1,"filecopy_submission_protocol":18,"filecopy_worker_feature":1,"filecopy_partition_protocol":1,"streaming_submission_protocol":19,"list_directory_submission_protocol":19,"live_concurrency_protocol":1}))
+            get(|State(app):State<App>| async move {
+                Json(serde_json::json!({"submission_protocol":3,"worker_protocol":2,"move_submission_protocol":4,"move_worker_protocol":3,"advanced_filter_submission_protocol":5,"resumable_upload_protocol":1,"resumable_worker_protocol":4,"crypt_submission_protocol":6,"crypt_worker_feature":1,"transfer_submission_protocol":7,"transfer_worker_feature":1,"update_submission_protocol":8,"update_worker_feature":1,"comparison_submission_protocol":9,"comparison_worker_feature":1,"stored_hash_submission_protocol":10,"stored_hash_worker_feature":1,"cloud_hash_submission_protocol":11,"cloud_hash_worker_feature":1,"check_submission_protocol":if app.queue.pg.is_none(){12}else{0},"check_worker_feature":1,"check_report_submission_protocol":if app.queue.pg.is_none(){13}else{0},"check_report_worker_feature":1,"check_report_export_protocol":if app.queue.pg.is_none(){1}else{0},"sum_submission_protocol":if app.queue.pg.is_none(){14}else{0},"sum_worker_feature":1,"default_comparison_submission_protocol":15,"default_comparison_worker_feature":1,"extended_hash_submission_protocol":16,"extended_hash_worker_feature":1,"inventory_submission_protocol":17,"obs_submission_protocol":17,"obs_worker_feature":1,"filecopy_submission_protocol":18,"filecopy_worker_feature":1,"filecopy_partition_protocol":1,"streaming_submission_protocol":19,"list_directory_submission_protocol":19,"live_concurrency_protocol":1,"publication_protocol":if app.config.strict_fencing {1}else{0}, "queue_backend":if app.queue.pg.is_some(){"postgres"}else{"sqlite"}}))
             }),
         )
+        .route("/metrics",get(metrics))
         .route("/v1/jobs", post(submit))
         .route("/v1/runtime", get(runtime_limits))
         .route("/v1/release", post(release))
@@ -756,6 +847,7 @@ pub(crate) fn router_controlled(
         .route("/v1/claim", post(claim))
         .route("/v1/filecopy/claim", post(partition))
         .route("/v1/filecopy/heartbeat", post(partition_heartbeat))
+        .route("/v1/publish",post(publish))
         .route("/v1/heartbeat", post(heartbeat))
         .route("/v1/finish", post(finish))
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -776,7 +868,8 @@ pub async fn serve(
     let _ownership = queue.coordinator_lock()?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     let recovery = queue.clone();
-    tokio::task::spawn_blocking(move || recovery.recover_planning()).await??;
+    let recovery_config = config.clone();
+    tokio::task::spawn_blocking(move || recovery.recover(&recovery_config)).await??;
     let (control, watch) = crate::live::Control::start(
         config.runtime_file.clone(),
         config.runtime.clone(),
@@ -784,11 +877,14 @@ pub async fn serve(
     )
     .await?;
     let scans = Arc::new(crate::pipeline::Scans::default());
+    if config.resume_scans {
+        crate::resume::restart(queue.clone(), &config, &scans)?;
+    }
     eprintln!("coordinator listening on {}", listener.local_addr()?);
     crate::daemon::ready()?;
     let result = axum::serve(
         listener,
-        router_controlled(queue, config, token, control, scans.clone()),
+        router_controlled(queue, config, token, control, scans.clone(), None),
     )
     .with_graceful_shutdown(crate::live::shutdown_signal())
     .await;
@@ -821,6 +917,7 @@ pub struct Client {
     file_jobs: bool,
     live: bool,
     unbatched: bool,
+    fencing: bool,
 }
 impl Client {
     pub fn new(url: &str, token: String) -> Result<Self> {
@@ -859,6 +956,7 @@ impl Client {
             file_jobs: false,
             live: false,
             unbatched: false,
+            fencing: false,
         })
     }
     pub(crate) async fn probe(self) -> Result<()> {
@@ -895,6 +993,7 @@ impl Client {
             response.status()
         );
         let caps: serde_json::Value = response.json().await?;
+        self.fencing = caps.get("publication_protocol").and_then(|v| v.as_u64()) == Some(1);
         self.live = caps
             .get("live_concurrency_protocol")
             .and_then(|v| v.as_u64())
@@ -962,11 +1061,15 @@ impl Client {
             .post(format!("{}{path}", self.url))
             .bearer_auth(&self.token)
             .header("X-Rustclone-Submission", submission)
+            .header("X-Rustclone-Local-Rename", "1")
             .header(
                 "X-Rustclone-Protocol",
                 if self.resumable { "4" } else { "3" },
             )
             .json(input);
+        if self.fencing {
+            request = request.header("X-Rustclone-Publication", "1");
+        }
         if self.unbatched {
             request = request.header("X-Rustclone-Live", "1");
         }
@@ -1441,6 +1544,16 @@ async fn handle_lease(
             None
         },
     );
+    let operation = WRITER.scope(
+        (
+            client.clone(),
+            LeaseKey {
+                task_id: lease.task_id,
+                token: lease.token.clone(),
+            },
+        ),
+        operation,
+    );
     tokio::pin!(operation);
     let mut interval = tokio::time::interval(Duration::from_millis((lease_ms / 3) as u64));
     interval.tick().await;
@@ -1487,6 +1600,12 @@ async fn handle_lease(
             .check_result
             .as_ref()
             .and_then(|o| o.message.clone());
+    }
+    if error.is_none()
+        && !outcome.skipped
+        && matches!(lease.task.action, Action::Copy | Action::MoveCopy)
+    {
+        config.governor.transferred(lease.task.object.size);
     }
     if let Some(error) = &error {
         eprintln!("task {} attempt {}: {error}", lease.task_id, lease.attempt);
@@ -1631,14 +1750,15 @@ pub async fn worker_with_id(
     idle_exit: Option<u64>,
     id: String,
 ) -> Result<()> {
-    tokio::select! {result=worker_body(config,client,transfers,idle_exit,id)=>result,_=crate::daemon::parent_gone()=>{eprintln!("worker supervisor exited");Ok(())}}
+    tokio::select! {result=worker_body(config,client,transfers,idle_exit,id,None)=>result,_=crate::daemon::parent_gone()=>{eprintln!("worker supervisor exited");Ok(())}}
 }
-async fn worker_body(
-    config: Config,
+pub(crate) async fn worker_body(
+    mut config: Config,
     mut client: Client,
     transfers: usize,
     idle_exit: Option<u64>,
     id: String,
+    local_ready: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<()> {
     use std::{
         collections::BTreeSet,
@@ -1672,21 +1792,32 @@ async fn worker_body(
         None
     };
     client.unbatched = control.configured || remote.as_ref().is_some_and(|r| r.configured);
+    config.governor = Default::default();
     let effective = |remote: &Option<RuntimeReply>| {
         let local = control.settings();
-        remote
+        let ceiling = remote
             .as_ref()
             .and_then(|r| r.worker_override)
             .or(local.worker(&id))
             .or(local.worker_transfers)
             .or_else(|| remote.as_ref().and_then(|r| r.worker_transfers))
-            .unwrap_or(transfers)
+            .unwrap_or(transfers);
+        config.governor.configure(
+            local.adaptive.or_else(|| remote.as_ref()?.adaptive.clone()),
+            ceiling,
+        )
     };
     let desired = Arc::new(AtomicUsize::new(effective(&remote)));
     let mut active = BTreeSet::new();
     let mut idled = BTreeSet::new();
     let mut set = tokio::task::JoinSet::new();
-    crate::daemon::ready()?;
+    if let Some(ready) = local_ready {
+        ready
+            .send(())
+            .map_err(|_| anyhow::anyhow!("local coordinator stopped"))?;
+    } else {
+        crate::daemon::ready()?;
+    }
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.tick().await;
     let mut last_error = String::new();

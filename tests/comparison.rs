@@ -611,6 +611,7 @@ async fn checksum_without_common_hash_persists_weak_proof_and_excludes_v016_work
         extended_hashes: false,
         obs: false,
         file_jobs: false,
+        local_rename: false,
     };
     let copy = q.claim_capabilities(0, features)?.unwrap();
     let outcome = moving::execute_outcome(&config, &copy.task, None, None, None).await?;
@@ -689,6 +690,7 @@ async fn stored_md5_move_receipts_reject_hidden_data_changes_and_survive_lost_re
         extended_hashes: false,
         obs: false,
         file_jobs: false,
+        local_rename: false,
     };
     assert!(q.claim_capabilities(0, features)?.is_none());
     features.stored_hashes = true;
@@ -841,6 +843,7 @@ async fn cloud_checksum_semantics_are_frozen_and_legacy_stored_hash_workers_cann
         extended_hashes: false,
         obs: false,
         file_jobs: false,
+        local_rename: false,
     };
     assert!(q.claim_capabilities(0, features)?.is_none());
     features.cloud_hashes = true;

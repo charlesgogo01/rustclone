@@ -23,6 +23,7 @@ def main():
     except (OSError,urllib.error.URLError) as error:last=error
     time.sleep(.03)
    raise AssertionError(('timeout',last,(root/'services.log').read_text()[-1800:]))
+  heads_ready=threading.Event()
   class Relay(BaseHTTPRequestHandler):
    def log_message(self,*a):pass
    def handle_request(self):
@@ -38,7 +39,20 @@ def main():
      body=b''.join(chunks)
     else:body=self.rfile.read(int(self.headers.get('Content-Length','0')))
     is_list=self.command=='GET' and parsed.path in ['/source-bucket','/target-bucket','/inventory-bucket'];key=urllib.parse.unquote(parsed.path.removeprefix('/source-bucket/'))
+    if self.command=='HEAD' and parsed.path.endswith('/read-only.checksum'):
+     self.send_response(403);self.send_header('Content-Length','0');self.end_headers();return
+    if self.command=='HEAD' and key.startswith('ordered/'):
+     with lock:
+      state['head_count']+=1
+      state['head_peak']=max(state['head_peak'],state['head_count'])
+      if state['head_count']>=2:heads_ready.set()
+     if key.endswith('/000'):heads_ready.wait(3);time.sleep(.1)
+     with lock:state['head_count']-=1
     if is_list:
+     if parsed.path=='/target-bucket' and state.get('deny_target_list'):
+      self.send_response(403);self.send_header('Content-Length','0');self.end_headers();return
+     if parsed.path=='/inventory-bucket' and state.get('deny_inventory_list'):
+      self.send_response(403);self.send_header('Content-Length','0');self.end_headers();return
      if parsed.path=='/source-bucket' and state['deny_list'] and query.get('prefix',[''])[0].startswith(state['deny_list']):self.send_response(403);self.send_header('Content-Length','0');self.end_headers();return
      query['max-keys']=['2']
      if parsed.path=='/source-bucket' and state['list_prefix'] and query.get('prefix',[''])[0].startswith(state['list_prefix']) and ('continuation-token' in query or 'marker' in query):
@@ -117,6 +131,8 @@ def main():
    wait(lambda:rpc('/v1/jobs/'+job)['done']>=3);wait(lambda:len(active())==1);limits(0,0);time.sleep(1.1)
    for key in active():release_one(key)
    wait(lambda:rpc('/v1/jobs/'+job)['running']==0);before=len(state['starts']);time.sleep(1);assert len(state['starts'])==before
+   for incomplete in ('', '[runtim]\njob_transfers=99\n'):
+    runtime.write_text(incomplete);time.sleep(.8);assert len(state['starts'])==before and rpc('/v1/jobs/'+job)['concurrency_limit']==0
    runtime.write_text('[runtime]\nworker_transfers="broken"\njob_transfers=99\n');time.sleep(1);assert len(state['starts'])==before and rpc('/v1/jobs/'+job)['concurrency_limit']==0
    limits(2,2);data_all.set();wait(lambda:complete(job));stop(worker);state['data_prefix']=None
    passed.append('master file edits raise concurrency 1->3, lower 3->1 by draining, pause at 0 and resume; malformed edits retain the last valid limits')
@@ -132,14 +148,41 @@ def main():
    wait(lambda:rpc('/v1/jobs/'+job)['done']>=2);wait(lambda:len(active())==1);time.sleep(.6);assert len(active())==1
    data_all.set();wait(lambda:complete(job));stop(node_worker);state['data_prefix']=None;limits(4,8)
    passed.append('node-local runtime file pauses at zero and raises to two slots; a master per-worker override then takes priority and drains to one')
+   state['deny_target_list']=True
+   seed('nolisting/',2)
+   run('copy','src:nolisting/','dst:nolisting/','--dry-run')
+   run('copy','src:nolisting/','dst:nolisting/')
+   run('move','src:nolisting/','dst:atomic/','--atomic-scan')
+   assert all(exists('target-bucket',f'{prefix}/{i:03}') for prefix in ['nolisting','atomic'] for i in range(2))
+   run('sync','src:nolisting/','dst:nolisting/','--dry-run',ok=False)
+   state['deny_target_list']=False
+   passed.append('copy and move work without target LIST, sync still requires it')
+   seed('ordered/',24);state.update(head_count=0,head_peak=0)
+   ordered=root/'ordered';ordered.mkdir()
+   (ordered/'keys.txt').write_text(''.join(f'{i:03}\n' for i in range(24)))
+   preview=json.loads(run('copy','src:ordered/','dst:ordered/','--list-directory',ordered,'--dry-run').stdout)
+   assert 2<=state['head_peak']<=8 and [t['object']['key'] for t in preview['tasks']]==[f'{i:03}' for i in range(24)]
+   (ordered/'keys.txt').unlink()
+   (ordered/'bad.csv').write_text('Key,Size\n000,1000\n001,6\n')
+   run('copy','src:ordered/','dst:ordered/','--list-directory',ordered,ok=False)
+   assert not exists('target-bucket','ordered/001')
+   passed.append('concurrent metadata checks retain input order and a failed first row blocks later publications')
    # Mixed directory: a headerless report sorts before the Manifest that references it.
    for name in ['a','b','c','d']:s3.put_object(Bucket='source-bucket',Key='listed/'+name,Body=name.encode())
    def put(key,data):s3.put_object(Bucket='inventory-bucket',Key=key,Body=data)
+   put('mixed/00-empty.csv',b'')
    put('mixed/01.txt',b'a\nb\n');put('mixed/02.csv',b'Key,Size\nb,1\nc,1\n')
    csvbytes=b'source-bucket,listed%2Fc,1\nsource-bucket,listed%2Fd,1\n';compressed=gzip.compress(csvbytes,mtime=0);put('mixed/00.csv.gz',compressed)
-   doc={'sourceBucket':'source-bucket','destinationBucket':'inventory-bucket','fileFormat':'CSV','fileSchema':'Bucket,Key,Size','files':[{'key':'mixed/00.csv.gz','size':len(compressed),'MD5checksum':hashlib.md5(compressed).hexdigest(),'inventoriedRecord':2}]};body=json.dumps(doc).encode();put('mixed/99-manifest.json',body);put('mixed/99-manifest.checksum',hashlib.md5(body).hexdigest().encode())
+   doc={'sourceBucket':'source-bucket','destinationBucket':'inventory-bucket','fileFormat':'CSV','fileSchema':'Bucket,Key,Size','files':[{'key':'mixed/00-empty.csv','size':0,'inventoriedRecord':0},{'key':'mixed/00.csv.gz','size':len(compressed),'MD5checksum':hashlib.md5(compressed).hexdigest(),'inventoriedRecord':2}]};body=json.dumps(doc).encode();put('mixed/99-manifest.json',body);put('mixed/99-manifest.checksum',hashlib.md5(body).hexdigest().encode())
    limits(2,4);state['deny_list']='listed/';worker=start_worker();job=json.loads(run('submit','src:listed/','dst:listed/','--list-directory','inv:mixed/','--coordinator',url).stdout)['job_id'];wait(lambda:complete(job));assert all(exists('target-bucket','listed/'+n) for n in ['a','b','c','d']);assert rpc('/v1/jobs/'+job)['done']==4;inputs=rpc('/v1/jobs/'+job+'/inputs')['inputs'];assert all(i['state'] in ['done','referenced'] for i in inputs);stop(worker);state['deny_list']=None
    passed.append('mixed list directory discovers text, header CSV, gzip and Manifest references, defers headerless reports and deduplicates object tasks without source LIST')
+   state['deny_inventory_list']=True
+   explicit=root/'explicit-manifest'
+   put('mixed/read-only.json',body)
+   run('copy','src:listed/',explicit,'--inventory-manifest','inv:mixed/read-only.json')
+   assert {p.name:p.read_bytes() for p in explicit.iterdir()}=={'c':b'c','d':b'd'}
+   state['deny_inventory_list']=False
+   passed.append('explicit manifest copy succeeds with inventory bucket LIST denied')
    local=root/'local-src';local.mkdir();listing=root/'local-lists';listing.mkdir();target=root/'local-out';payload=bytes(range(256))*65536
    for i in range(12):(local/f'{i:02}').write_bytes(payload)
    for n in range(3):(listing/f'part-{n}.txt').write_text(''.join(f'{i:02}\n' for i in range(n*4,(n+1)*4)))

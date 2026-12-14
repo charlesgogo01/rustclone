@@ -75,6 +75,26 @@ pub async fn execute_outcome(
     execution_config.transfer = task.transfer.clone();
     let config = &execution_config;
     match task.action {
+        Action::RenameLocal => {
+            ensure!(
+                config.fingerprint()? == task.config_digest,
+                "worker configuration differs from the job plan"
+            );
+            for (ep, key) in [
+                (&task.source, task.object.key.as_str()),
+                (&task.destination, task.target_key()),
+            ] {
+                ensure!(ep.remote.is_none(), "case rename requires local paths");
+                storage::validate_key(key, false)?;
+                storage::validate_local_key(ep, key)?;
+            }
+            let current = source::stat(config, &task.source, &task.object.key, false)
+                .await?
+                .context("case rename source disappeared")?;
+            crate::cluster::before_publish().await?;
+            crate::local_names::rename(task, &current)?;
+            Ok(crate::comparison::Outcome::default())
+        }
         Action::MoveCopy => {
             validate(config, task)?;
             ensure!(
@@ -147,6 +167,8 @@ pub async fn execute_outcome(
                 .await?
                 .context("verified move destination disappeared")?;
             unchanged(&destination, &current)?;
+            validate(config, task)?;
+            crate::cluster::before_publish().await?;
             if via_bridge {
                 bridge::remove_file(config, &task.source, &task.object.key).await?;
             } else {
@@ -193,7 +215,9 @@ pub async fn execute_outcome(
 
 pub(crate) async fn run(config: &Config, plan: &Plan, concurrency: usize) -> Result<()> {
     ensure!(
-        plan.tasks.iter().all(|t| t.action == Action::MoveCopy),
+        plan.tasks
+            .iter()
+            .all(|t| matches!(t.action, Action::MoveCopy | Action::RenameLocal)),
         "move plan contains an unexpected action"
     );
     let verified = stream::iter(plan.tasks.iter())
@@ -261,6 +285,8 @@ async fn remove_compared(
             hash.verify(config, &task.destination, &proof.destination, false)
                 .await?;
         }
+        validate(config, task)?;
+        crate::cluster::before_publish().await?;
         if bridge {
             crate::bridge::remove_file(config, &task.source, &task.object.key).await?;
         } else {

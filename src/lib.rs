@@ -51,6 +51,7 @@ pub(crate) mod obs;
 pub mod inventory;
 
 pub mod filecopy;
+mod local_names;
 
 pub mod daemon;
 pub mod listdir;
@@ -59,3 +60,11 @@ pub mod pipeline;
 
 #[cfg(test)]
 mod stream_tests;
+
+mod pg;
+
+mod resume;
+
+pub mod adaptive;
+
+mod metrics;

@@ -154,6 +154,15 @@ enum Command {
         listen: SocketAddr,
         #[arg(long, default_value = "rustclone.db")]
         db: PathBuf,
+        /// Use the PostgreSQL DSN in this environment variable instead of SQLite.
+        #[arg(long, conflicts_with = "db")]
+        postgres_env: Option<String>,
+        /// Require publication permits and block retries if a publishing worker is lost.
+        #[arg(long)]
+        strict_fencing: bool,
+        /// Persist supported streaming copy cursors and recover them on restart.
+        #[arg(long)]
+        resume_scans: bool,
         #[arg(long, default_value_t = 30)]
         lease_seconds: u64,
         #[arg(long, default_value_t = 3)]
@@ -701,6 +710,9 @@ async fn main() -> Result<()> {
         Command::Serve {
             listen,
             db,
+            postgres_env,
+            strict_fencing,
+            resume_scans,
             lease_seconds,
             max_attempts,
         } => {
@@ -708,13 +720,22 @@ async fn main() -> Result<()> {
                 (1..=86400).contains(&lease_seconds),
                 "lease seconds must be in 1..=86400"
             );
-            cluster::serve(
-                listen,
-                Arc::new(Queue::open(&db, lease_seconds as i64 * 1000, max_attempts)?),
-                config,
-                token()?,
-            )
-            .await?;
+            config.strict_fencing = strict_fencing || postgres_env.is_some();
+            config.resume_scans = resume_scans;
+            let ms = lease_seconds as i64 * 1000;
+            let queue = match postgres_env {
+                Some(name) => {
+                    Queue::postgres(
+                        &std::env::var(&name)
+                            .with_context(|| format!("missing PostgreSQL DSN in {name}"))?,
+                        ms,
+                        max_attempts,
+                    )
+                    .await?
+                }
+                None => Queue::open(&db, ms, max_attempts)?,
+            };
+            cluster::serve(listen, Arc::new(queue), config, token()?).await?;
         }
         Command::Worker {
             coordinator,

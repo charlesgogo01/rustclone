@@ -144,7 +144,8 @@ async fn list_directory_preview_selects_only_named_files_without_writing_destina
     std::fs::create_dir(&lists)?;
     std::fs::write(src.join("selected"), b"yes")?;
     std::fs::write(src.join("excluded"), b"no")?;
-    std::fs::write(lists.join("part.txt"), "selected\n")?;
+    std::fs::write(lists.join("part.txt"), "selected\nselected\nselected\n")?;
+    std::fs::write(lists.join("part2.txt"), "selected\n")?;
     let config = Config {
         list_directory: Some(crate::listdir::Spec {
             directory: lists.to_str().unwrap().into(),
@@ -167,6 +168,7 @@ async fn list_directory_preview_selects_only_named_files_without_writing_destina
     .await?;
     assert_eq!(plan.tasks.len(), 1);
     assert_eq!(plan.tasks[0].object.key, "selected");
+    assert_eq!(plan.bytes, 3);
     assert!(!dst.exists());
     Ok(())
 }
@@ -194,9 +196,11 @@ async fn interrupted_stream_recovery_keeps_completed_work_and_rejects_incomplete
         .await?;
     let lease = queue.claim(1000)?.unwrap();
     queue.finish(lease.task_id, &lease.token, None, 1001)?;
+    queue.input(&id, "part", "reading", None, 0)?;
     scan.disarm_for_test();
     drop(scan);
     queue.recover_planning()?;
+    assert_eq!(queue.inputs_page(&id, "")?["inputs"][0]["state"], "failed");
     let status = queue.status(&id)?;
     assert_eq!(status.state, "failed");
     assert_eq!(status.done, 1);
@@ -204,5 +208,72 @@ async fn interrupted_stream_recovery_keeps_completed_work_and_rejects_incomplete
     assert!(status.scan_error.unwrap().contains("master stopped"));
     assert!(queue.claim(3000)?.is_none());
     assert!(queue.retry(&id).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_listing_yields_before_opening_the_last_directory() -> Result<()> {
+    use futures::TryStreamExt;
+    let t = tempfile::tempdir()?;
+    for name in ["left", "right"] {
+        let dir = t.path().join(name);
+        std::fs::create_dir(&dir)?;
+        for i in 0..(2 * crate::manifest::BATCH) {
+            std::fs::write(dir.join(i.to_string()), b"x")?;
+        }
+    }
+    let config = Config {
+        stream_local_walk: true,
+        ..Default::default()
+    };
+    let selected = crate::source::resolve(&config, t.path().to_str().unwrap()).await?;
+    let mut stream = crate::manifest::objects(&config, &selected, false, false).await?;
+    let first = stream.try_next().await?.unwrap();
+    let later = if first.key.starts_with("left/") {
+        "right"
+    } else {
+        "left"
+    };
+    // The bounded walker is still in the first directory when this is created.
+    // A materialized list would never report this later error.
+    std::os::unix::fs::symlink(t.path(), t.path().join(later).join("link"))?;
+    assert!(
+        stream
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("symlink")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_destination_name_collision_fails_before_delete() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let src = root.path().join("src");
+    let dst = root.path().join("dst");
+    std::fs::create_dir(&src)?;
+    std::fs::create_dir(&dst)?;
+    // Mark the volume type without creating either planned destination name.
+    std::fs::write(dst.join("Probe"), "")?;
+    let insensitive = dst.join("probe").exists();
+    let cfg = Config::default();
+    let (header, _, _) = crate::engine::prepare(
+        &cfg,
+        src.to_str().unwrap(),
+        dst.to_str().unwrap(),
+        Mode::Sync,
+    )
+    .await?;
+    let q = Arc::new(Queue::open(&root.path().join("q.db"), 1000, 3)?);
+    let mut scan = q.begin_planning(&cfg, header).await?;
+    scan.append(true, vec![object("A"), object("other")])
+        .await?;
+    let res = scan.append(true, vec![object("a")]).await;
+    assert_eq!(res.is_err(), insensitive);
+    scan.abort().await?;
+    assert!(q.claim(1000)?.is_none());
     Ok(())
 }

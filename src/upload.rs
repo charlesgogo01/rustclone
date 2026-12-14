@@ -274,6 +274,7 @@ pub(crate) async fn copy(
         current.upload_id == checkpoint.upload_id,
         "multipart upload changed"
     );
+    crate::cluster::before_publish().await?;
     match backend
         .complete_multipart(&path, &checkpoint.upload_id, parts)
         .await

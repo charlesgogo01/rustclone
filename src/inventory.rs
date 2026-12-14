@@ -2,7 +2,7 @@
 //! All referenced report bytes are verified and all rows staged before activation.
 use crate::{model::*, queue::Queue, source, storage::Config};
 use anyhow::{Context, Result, ensure};
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use md5::{Digest, Md5};
 use object_store::{GetOptions, path::Path};
 use serde::{Deserialize, Serialize};
@@ -133,6 +133,13 @@ fn boolean(value: &str) -> Result<bool> {
     }
 }
 pub(crate) fn parse_row(record: &csv::StringRecord, schema: &[String]) -> Result<Row> {
+    parse_csv_row(record, schema, false)
+}
+pub(crate) fn parse_csv_row(
+    record: &csv::StringRecord,
+    schema: &[String],
+    raw: bool,
+) -> Result<Row> {
     ensure!(
         record.len() == schema.len(),
         "inventory row column count differs from fileSchema"
@@ -143,7 +150,8 @@ pub(crate) fn parse_row(record: &csv::StringRecord, schema: &[String]) -> Result
             .position(|s| s == name)
             .and_then(|i| record.get(i))
     };
-    let key = decode(get("key").context("inventory Key column missing")?)?;
+    let key = get("key").context("inventory Key column missing")?;
+    let key = if raw { key.to_owned() } else { decode(key)? };
     let version = get("versionid")
         .filter(|s| !s.is_empty() && *s != "null")
         .map(String::from);
@@ -274,19 +282,129 @@ pub(crate) fn source_bucket(config: &Config, ep: &Endpoint) -> Option<String> {
 pub(crate) fn same_bucket(a: &str, b: &str, appid: Option<&str>) -> bool {
     a == b || appid.is_some_and(|id| format!("{a}-{id}") == b || format!("{b}-{id}") == a)
 }
+impl Manifest {
+    // COS exports may put the account ID only in report rows. Such a
+    // manifest needs at least one independently checked row, even for sync.
+    pub(crate) fn source_identified(&self, config: &Config, source: &Endpoint) -> Result<bool> {
+        let Some(actual) = source_bucket(config, source) else {
+            return Ok(true);
+        };
+        let Some(declared) = self.source_bucket.as_deref().map(bucket) else {
+            return Ok(false);
+        };
+        if same_bucket(&declared, &actual, self.source_appid.as_deref()) {
+            return Ok(true);
+        }
+        let row_appid = self.source_appid.is_none()
+            && self
+                .file_schema
+                .split(',')
+                .any(|name| column(name) == "appid")
+            && actual
+                .strip_prefix(&format!("{declared}-"))
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+        ensure!(
+            row_appid,
+            "Manifest source bucket differs from selected source"
+        );
+        Ok(false)
+    }
+}
+fn forbidden(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<object_store::Error>(),
+        Some(object_store::Error::PermissionDenied { .. })
+    )
+}
+
+pub(crate) async fn verify_sidecar(
+    config: &Config,
+    endpoint: &Endpoint,
+    manifest: &str,
+    md5: &str,
+) -> Result<()> {
+    let Some(stem) = manifest.strip_suffix(".json") else {
+        return Ok(());
+    };
+    let key = format!("{stem}.checksum");
+    match source::stat(config, endpoint, &key, config.is_bridge(endpoint)).await {
+        Ok(None) => return Ok(()),
+        Err(error) if forbidden(&error) => {
+            // Services can return 403 for an absent sibling to a reader without LIST.
+            eprintln!("optional Manifest checksum unavailable: {key}");
+            return Ok(());
+        }
+        result => {
+            result?;
+        }
+    }
+    let (mut bytes, _, _, _) = fetch(config, endpoint, &key, Some(4096)).await?;
+    let mut text = String::new();
+    bytes.read_to_string(&mut text)?;
+    ensure!(
+        text.trim().eq_ignore_ascii_case(md5),
+        "inventory Manifest checksum mismatch"
+    );
+    Ok(())
+}
+
+// The input list is control data. A sync must not schedule its deletion,
+// and streaming copies must not overwrite files still waiting to be read.
+pub(crate) fn protect_input(config: &Config, plan: &Plan, input: &Endpoint) -> Result<()> {
+    if plan.mode != Mode::Check {
+        ensure!(
+            !config.endpoints_overlap(input, &plan.destination_scope())?,
+            "list or inventory input overlaps the destination"
+        );
+    }
+    if plan.mode.is_move() {
+        ensure!(
+            !config.endpoints_overlap(input, &plan.source_scope())?,
+            "list or inventory input overlaps a move source"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn protect_manifest(
+    config: &Config,
+    plan: &Plan,
+    manifest: &Manifest,
+    reports: &Endpoint,
+) -> Result<()> {
+    // Check every reference before publishing even the first report. Check
+    // both spellings because a vendor may URL-encode the whole key.
+    for report in &manifest.files {
+        let key = &report.key;
+        crate::storage::validate_key(key, false)?;
+        protect_input(config, plan, &reports.scoped(Some(key)))?;
+        if (key.contains('%') || key.contains('+'))
+            && let Ok(decoded) = decode(key)
+            && decoded != *key
+        {
+            crate::storage::validate_key(&decoded, false)?;
+            protect_input(config, plan, &reports.scoped(Some(&decoded)))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn report_key(config: &Config, endpoint: &Endpoint, key: &str) -> Result<String> {
     crate::storage::validate_key(key, false)?;
     crate::storage::validate_local_key(endpoint, key)?;
     // OBS encodes the entire reference, while other providers can have literal
     // percent signs in their report names. Exporting the inventory to another
     // store must not change how its references are interpreted.
-    if source::stat(config, endpoint, key, config.is_bridge(endpoint))
-        .await?
-        .is_some()
-    {
-        return Ok(key.into());
+    match source::stat(config, endpoint, key, config.is_bridge(endpoint)).await {
+        Ok(Some(_)) => Ok(key.to_owned()),
+        Ok(None) => decode(key),
+        Err(error) if forbidden(&error) && key.contains('%') => {
+            let decoded = decode(key)?;
+            ensure!(decoded != key, "{error}");
+            Ok(decoded)
+        }
+        Err(error) => Err(error),
     }
-    decode(key)
 }
 pub async fn plan(config: &Config, source: &str, destination: &str, mode: Mode) -> Result<Plan> {
     let tmp = tempfile::tempdir()?;
@@ -362,28 +480,7 @@ pub async fn submit(
             "Manifest destination bucket differs from inventory location"
         );
     }
-    // An optional sibling checksum is discovered automatically; malformed values fail closed.
-    let checksum_key = manifest_key
-        .strip_suffix(".json")
-        .map(|s| format!("{s}.checksum"));
-    if let Some(key) = checksum_key
-        && source::stat(
-            &controls,
-            &selected.endpoint,
-            &key,
-            controls.is_bridge(&selected.endpoint),
-        )
-        .await?
-        .is_some()
-    {
-        let (mut bytes, _, _, _) = fetch(&controls, &selected.endpoint, &key, Some(4096)).await?;
-        let mut text = String::new();
-        bytes.read_to_string(&mut text)?;
-        ensure!(
-            text.trim().eq_ignore_ascii_case(&manifest_md5),
-            "inventory Manifest checksum mismatch"
-        );
-    }
+    verify_sidecar(&controls, &selected.endpoint, manifest_key, &manifest_md5).await?;
     let source_input = if source::is_remote(source_input) {
         format!("{}/", source_input.trim_end_matches('/'))
     } else {
@@ -395,6 +492,9 @@ pub async fn submit(
         source.file.is_none() && target.file.is_none(),
         "bucket inventory migration requires directory/prefix endpoints"
     );
+    protect_input(&controls, &header, &selected.scope())?;
+    protect_manifest(&controls, &header, &manifest, &reports)?;
+    let identified = manifest.source_identified(&config, &source.endpoint)?;
     header.inventory = Some(Receipt {
         manifest: spec.manifest.clone(),
         sha256: manifest_sha256,
@@ -405,6 +505,7 @@ pub async fn submit(
     });
     let mut planning = queue.begin_planning(&config, header).await?;
     let result: Result<()> = async {
+        let selector = RowSelector::new(&config, &source);
         let mut report_keys = std::collections::HashSet::new();
         for mut report in manifest.files {
             report.key = report_key(&controls, &reports, &report.key).await?;
@@ -440,7 +541,7 @@ pub async fn submit(
             } else {
                 Box::new(bytes)
             };
-            let (tx, mut rx) = tokio::sync::mpsc::channel(128);
+            let (tx, rx) = tokio::sync::mpsc::channel(128);
             let columns = schema.clone();
             let parser = tokio::task::spawn_blocking(move || -> Result<()> {
                 let mut csv = csv::ReaderBuilder::new()
@@ -463,24 +564,18 @@ pub async fn submit(
             });
             let parsed: Result<()> = async {
                 let mut batch = Vec::with_capacity(128);
-                while let Some(row) = rx.recv().await {
-                    let row = row?;
+                let mut selected = selector.rows(
+                    rx,
+                    RowOptions {
+                        declared: manifest.source_bucket.as_deref(),
+                        appid: manifest.source_appid.as_deref(),
+                        ..Default::default()
+                    },
+                );
+                while let Some(item) = selected.try_next().await? {
                     let audit = planning.header.inventory.as_mut().unwrap();
                     audit.rows += 1;
-                    if row.skip {
-                        audit.skipped += 1;
-                        continue;
-                    }
-                    let Some(object) = selected_object(
-                        &config,
-                        &source,
-                        row,
-                        manifest.source_bucket.as_deref(),
-                        manifest.source_appid.as_deref(),
-                        false,
-                    )
-                    .await?
-                    else {
+                    let Some(object) = item else {
                         audit.skipped += 1;
                         continue;
                     };
@@ -498,7 +593,6 @@ pub async fn submit(
                 Ok(())
             }
             .await;
-            drop(rx);
             parser.await??;
             parsed?;
             if let Some(expected) = report.records {
@@ -509,6 +603,10 @@ pub async fn submit(
                 );
             }
         }
+        ensure!(
+            identified || planning.header.inventory.as_ref().unwrap().rows > 0,
+            "empty inventory does not identify its source bucket"
+        );
         if matches!(mode, Mode::Sync | Mode::Check) {
             let mut listing = crate::manifest::objects(
                 &config,
@@ -550,83 +648,160 @@ pub async fn submit(
     planning.finish().await
 }
 
-pub(crate) async fn selected_object(
-    config: &Config,
-    selection: &source::Selection,
-    row: Row,
-    declared: Option<&str>,
-    appid: Option<&str>,
-    relative: bool,
-) -> Result<Option<Snapshot>> {
-    if row.skip {
-        return Ok(None);
+#[derive(Default)]
+pub(crate) struct RowOptions<'a> {
+    pub declared: Option<&'a str>,
+    pub appid: Option<&'a str>,
+    pub relative: bool,
+    pub standalone: bool,
+    pub text: bool,
+}
+
+// Share the client and connection pool across all reports in this scan.
+// Local files and external bridge processes retain sequential metadata reads.
+pub(crate) struct RowSelector<'a> {
+    config: &'a Config,
+    selection: &'a source::Selection,
+    bucket: Option<String>,
+    store: tokio::sync::OnceCell<Arc<dyn object_store::ObjectStore>>,
+}
+impl<'a> RowSelector<'a> {
+    pub(crate) fn new(config: &'a Config, selection: &'a source::Selection) -> Self {
+        Self {
+            config,
+            selection,
+            bucket: source_bucket(config, &selection.endpoint),
+            store: Default::default(),
+        }
     }
-    crate::storage::validate_key(&row.key, false)?;
-    let id = row.appid.as_deref().or(appid);
-    if let (Some(declared), Some(actual)) = (declared, &row.bucket) {
-        ensure!(
-            same_bucket(&bucket(declared), actual, id),
-            "inventory row differs from Manifest source bucket"
-        );
+
+    pub(crate) fn source_identified(&self, manifest: &Manifest) -> Result<bool> {
+        manifest.source_identified(self.config, &self.selection.endpoint)
     }
-    if let Some(expected) = source_bucket(config, &selection.endpoint) {
-        let actual = row
-            .bucket
-            .as_deref()
-            .or(declared)
-            .context("inventory lacks source bucket identity")?;
-        ensure!(
-            same_bucket(&bucket(actual), &expected, id),
-            "inventory source bucket differs from selected source"
-        );
+
+    // Bounded, ordered lookahead. A late HEAD cannot publish a row past
+    // an earlier failed size, ETag, version or bucket check.
+    pub(crate) fn rows<'b>(
+        &'b self,
+        mut rx: tokio::sync::mpsc::Receiver<Result<Row>>,
+        options: RowOptions<'b>,
+    ) -> impl futures::Stream<Item = Result<Option<Snapshot>>> + 'b {
+        let RowOptions {
+            declared,
+            appid,
+            relative,
+            standalone,
+            text,
+        } = options;
+        let limit = if self.bucket.is_some() { 8 } else { 1 };
+        futures::stream::poll_fn(move |cx| rx.poll_recv(cx))
+            .map(move |row| async move {
+                let mut row = row?;
+                if text && row.key.is_empty() {
+                    return Ok(None);
+                }
+                if standalone && row.bucket.is_none() && declared.is_none() {
+                    row.bucket.clone_from(&self.bucket);
+                }
+                let _permit = self.config.governor.acquire().await;
+                self.select(row, declared, appid, relative).await
+            })
+            .buffered(limit)
     }
-    let key = if !relative
-        && selection.endpoint.remote.is_some()
-        && !selection.endpoint.root.is_empty()
-    {
-        let prefix = format!("{}/", selection.endpoint.root.trim_end_matches('/'));
-        let Some(key) = row.key.strip_prefix(&prefix) else {
+
+    async fn select(
+        &self,
+        row: Row,
+        declared: Option<&str>,
+        appid: Option<&str>,
+        relative: bool,
+    ) -> Result<Option<Snapshot>> {
+        let config = self.config;
+        let selection = self.selection;
+        let id = row.appid.as_deref().or(appid);
+        if let (Some(declared), Some(actual)) = (declared, &row.bucket) {
+            ensure!(
+                same_bucket(&bucket(declared), actual, id),
+                "inventory row differs from Manifest source bucket"
+            );
+        }
+        if let Some(expected) = &self.bucket {
+            let actual = row
+                .bucket
+                .as_deref()
+                .or(declared)
+                .context("inventory lacks source bucket identity")?;
+            ensure!(
+                same_bucket(&bucket(actual), expected, id),
+                "inventory source bucket differs from selected source"
+            );
+        }
+        if row.skip {
             return Ok(None);
+        }
+        crate::storage::validate_key(&row.key, false)?;
+        let key = if !relative
+            && selection.endpoint.remote.is_some()
+            && !selection.endpoint.root.is_empty()
+        {
+            let prefix = format!("{}/", selection.endpoint.root.trim_end_matches('/'));
+            let Some(key) = row.key.strip_prefix(&prefix) else {
+                return Ok(None);
+            };
+            key.to_owned()
+        } else {
+            row.key
         };
-        key.to_owned()
-    } else {
-        row.key
-    };
-    crate::storage::validate_key(&key, false)?;
-    if !config.filter.remote(&key) || !config.filter.within_depth(&key) {
-        return Ok(None);
-    }
-    let object = source::stat(
-        config,
-        &selection.endpoint,
-        &key,
-        config.is_bridge(&selection.endpoint),
-    )
-    .await?
-    .context("inventory source object is missing")?;
-    ensure!(
-        row.size.is_none_or(|size| size == object.size),
-        "inventory source size changed: {key}"
-    );
-    if let Some(etag) = row.etag {
+        crate::storage::validate_key(&key, false)?;
+        if !config.filter.remote(&key) || !config.filter.within_depth(&key) {
+            return Ok(None);
+        }
+        let object = if self.bucket.is_some() {
+            let store = self
+                .store
+                .get_or_try_init(|| async { config.store(&selection.endpoint) })
+                .await?;
+            source::remote_stat(store.as_ref(), &key).await?
+        } else {
+            source::stat(
+                config,
+                &selection.endpoint,
+                &key,
+                config.is_bridge(&selection.endpoint),
+            )
+            .await?
+        }
+        .context("inventory source object is missing")?;
         ensure!(
-            object
-                .etag
-                .as_ref()
-                .is_some_and(|s| s.trim_matches('"') == etag.trim_matches('"')),
-            "inventory source ETag changed: {key}"
+            row.size.is_none_or(|size| size == object.size),
+            "inventory source size changed: {key}"
         );
+        if let Some(etag) = row.etag {
+            ensure!(
+                object
+                    .etag
+                    .as_ref()
+                    .is_some_and(|s| s.trim_matches('"') == etag.trim_matches('"')),
+                "inventory source ETag changed: {key}"
+            );
+        }
+        if let Some(version) = row.version {
+            ensure!(
+                object.version.as_deref() == Some(&version),
+                "inventory source version changed: {key}"
+            );
+        }
+        if !crate::modtime::selected(config, &selection.endpoint, &object).await? {
+            return Ok(None);
+        }
+        crate::manifest::validate_source_name(
+            config,
+            &selection.endpoint,
+            config.is_bridge(&selection.endpoint),
+            &object.key,
+        )?;
+        Ok(Some(object))
     }
-    if let Some(version) = row.version {
-        ensure!(
-            object.version.as_deref() == Some(&version),
-            "inventory source version changed: {key}"
-        );
-    }
-    if !crate::modtime::selected(config, &selection.endpoint, &object).await? {
-        return Ok(None);
-    }
-    Ok(Some(object))
 }
 
 #[cfg(test)]

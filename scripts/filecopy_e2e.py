@@ -17,8 +17,8 @@ def main():
             r=subprocess.run([selected,*map(str,args)],env=env,capture_output=True,timeout=180);assert (r.returncode==0)==ok,(args,r.returncode,r.stderr.decode(errors='replace'),(root/'services.log').read_text()[-1500:]);return r
         def rpc(path,data=None,headers=None,base=url):
             req=urllib.request.Request(base+path,data=json.dumps(data).encode() if data is not None else None,headers={'Authorization':'Bearer '+env['RUSTCLONE_CLUSTER_TOKEN'],'Content-Type':'application/json',**(headers or {})});return json.load(urllib.request.urlopen(req,timeout=10))
-        def coordinator(selected=binary,database=db):
-            p=subprocess.Popen([selected,'serve','--listen',f'127.0.0.1:{cp}','--db',str(database),'--lease-seconds','1'],env=env,stdout=log,stderr=log);processes.append(p);deadline=time.monotonic()+20
+        def coordinator(selected=binary,database=db,strict=False):
+            p=subprocess.Popen([selected,'serve','--listen',f'127.0.0.1:{cp}','--db',str(database),'--lease-seconds','1']+(['--strict-fencing'] if strict else []),env=env,stdout=log,stderr=log);processes.append(p);deadline=time.monotonic()+20
             while True:
                 try:rpc('/v1/capabilities');return p
                 except OSError:assert p.poll() is None and time.monotonic()<deadline;time.sleep(.05)
@@ -153,6 +153,30 @@ def main():
                 assert con.execute('SELECT MAX(attempts) FROM tasks WHERE job_id=?',(job,)).fetchone()[0]>=2
             passed.append('worker shutdown and coordinator restart reclaim unfinished partition members while completed files retain their original attempt counts')
             single=tree/'00000';renamed=root/'distributed-renamed';one=json.loads(run('filecopy-submit',single,renamed,'--coordinator',url).stdout)['job_id'];p=worker();run('status',one,'--wait','--coordinator',url);assert p.wait(timeout=20)==0 and renamed.read_bytes()==b'payload';passed.append('distributed file-to-file submission keeps an explicit destination filename')
+            # Crash between the atomic rename and the acknowledgement.
+            stop(coord)
+            coord=coordinator(strict=True)
+            assert rpc('/v1/capabilities')['publication_protocol']==1
+            gates['c']=threading.Event()
+            state['heartbeats']['c']=0
+            release.clear()
+            uncertain=root/'uncertain'
+            lost=json.loads(run('filecopy-submit',single,uncertain,'--coordinator',url).stdout)['job_id']
+            p=worker(proxy('c'),jobs=1)
+            assert gates['c'].wait(timeout=15) and uncertain.read_bytes()==b'payload'
+            inode=uncertain.stat().st_ino
+            stop(p)
+            release.set()
+            stop(coord)
+            time.sleep(1.1)
+            coord=coordinator(strict=True)
+            p=worker()
+            assert p.wait(timeout=15)==0
+            assert rpc('/v1/jobs/'+lost)['state']=='failed'
+            assert uncertain.stat().st_ino==inode
+            with sqlite3.connect(db) as con:
+                assert con.execute('SELECT attempts,publishing FROM tasks WHERE job_id=?',(lost,)).fetchone()==(1,1)
+            passed.append('lost finish after atomic rename survives coordinator restart without dispatching a second writer')
             run('filecopy-submit','unknown:remote',root/'bad','--coordinator',url,ok=False)
             raw={'source':str(single),'destination':str(root/'raw-target'),'mode':'copy','transfer':{'file_jobs':{'batch_files':3,'batch_bytes':64}}}
             for protocol in ['17','18']:
@@ -169,6 +193,6 @@ def main():
             release.set()
             for p in reversed(processes):stop(p)
             for server in servers:server.shutdown();server.server_close()
-    print(json.dumps({'passed':passed,'not_run':not_run,'reference':reference_version,'scope':'Native filesystem file-to-file and directory copy, bounded concurrent file tasks, partition heartbeats and durable local/distributed recovery; separate processes on one shared filesystem, not physical multi-host validation.','known_limits':['Parallelism is across complete files; a single file is not split across workers.','Distributed workers must share the same source/destination paths, storage configuration and consistent inode/size/mtime metadata views.','Not rsync wire/delta protocol or complete rsync metadata, ACL, owner, hardlink, symlink and empty-directory semantics.','Streaming scan interruption preserves completed files but requires a fresh scan; scan cursor recovery is not implemented.','SIGKILL can leave uniquely named temporary files; storage-side fencing and automatic orphan retention/cleanup are not implemented.','Native default comparison can skip same-size/same-time content differences; actual transfers verify temporary SHA256 before atomic rename.']},ensure_ascii=False,indent=2))
+    print(json.dumps({'passed':passed,'not_run':not_run,'reference':reference_version,'scope':'Native filesystem file-to-file and directory copy, bounded concurrent file tasks, partition heartbeats and durable local/distributed recovery; separate processes on one shared filesystem, not physical multi-host validation.','known_limits':['Parallelism is across complete files; a single file is not split across workers.','Distributed workers must share the same source/destination paths, storage configuration and consistent inode/size/mtime metadata views.','Not rsync wire/delta protocol or complete rsync metadata, ACL, owner, hardlink, symlink and empty-directory semantics.','Plain filesystem walks require a fresh scan after interrupted planning.','SIGKILL can leave uniquely named temporary files; storage-side fencing and automatic orphan retention/cleanup are not implemented.','Native default comparison can skip same-size/same-time content differences; actual transfers verify temporary SHA256 before atomic rename.']},ensure_ascii=False,indent=2))
 
 if __name__=='__main__':main()

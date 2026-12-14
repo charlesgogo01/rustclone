@@ -67,6 +67,8 @@ pub enum Action {
     Delete,
     #[serde(rename = "move_copy")]
     MoveCopy,
+    #[serde(rename = "rename_local")]
+    RenameLocal,
     #[serde(rename = "remove_source")]
     RemoveSource,
 }

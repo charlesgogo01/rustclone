@@ -265,6 +265,7 @@ pub(crate) async fn set(
             .context("encrypted backing object disappeared")?;
         return Box::pin(set(config, &base, &actual, time)).await;
     }
+    crate::cluster::before_publish().await?;
     if config.is_bridge(endpoint) {
         return crate::bridge::set_time(config, endpoint, object, time).await;
     }

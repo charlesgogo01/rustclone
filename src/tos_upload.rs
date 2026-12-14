@@ -18,6 +18,7 @@ use reqsign_volcengine_tos::{
 use std::fmt;
 
 pub(crate) struct TosMultipart {
+    governor: crate::adaptive::Governor,
     base: String,
     signer: Signer<Credential>,
     transport: HttpTransporter,
@@ -75,6 +76,7 @@ impl TosMultipart {
             provider = provider.with_security_token(&config.env(name)?);
         }
         Ok(Self {
+            governor: config.governor.clone(),
             base: format!(
                 "https://{}.{}",
                 bucket,
@@ -88,6 +90,71 @@ impl TosMultipart {
     pub(crate) fn with_transport(mut self, transport: HttpTransporter) -> Self {
         self.transport = transport;
         self
+    }
+    pub(crate) async fn list_page(
+        &self,
+        prefix: &str,
+        cursor: Option<&str>,
+    ) -> Result<(object_store::ListResult, Option<String>)> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Page {
+            is_truncated: bool,
+            next_continuation_token: Option<String>,
+            #[serde(default)]
+            contents: Vec<Entry>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Entry {
+            key: String,
+            size: u64,
+            last_modified: chrono::DateTime<chrono::Utc>,
+            #[serde(rename = "ETag")]
+            etag: Option<String>,
+        }
+        let _permit = self.governor.acquire().await;
+        let mut query = vec![("list-type", "2".to_owned()), ("prefix", prefix.to_owned())];
+        if let Some(t) = cursor {
+            query.push(("continuation-token", t.to_owned()));
+        }
+        let response = self
+            .request(http::Method::GET, &Path::default(), &query, Buffer::new())
+            .await?;
+        let page: Page = serde_json::from_slice(&response.into_body().to_bytes())?;
+        let next = if page.is_truncated {
+            Some(
+                page.next_continuation_token
+                    .context("TOS truncated page missing token")?,
+            )
+        } else {
+            None
+        };
+        let mut objects = Vec::new();
+        for entry in page.contents {
+            anyhow::ensure!(
+                entry.key.starts_with(prefix),
+                "TOS returned object outside prefix"
+            );
+            if entry.key.ends_with('/') {
+                continue;
+            }
+            objects.push(object_store::ObjectMeta {
+                location: Path::parse(entry.key)?,
+                size: entry.size,
+                e_tag: entry.etag.as_deref().map(native::normalize_etag),
+                last_modified: entry.last_modified,
+                version: None,
+            });
+        }
+        Ok((
+            object_store::ListResult {
+                objects,
+                common_prefixes: vec![],
+                extensions: Default::default(),
+            },
+            next,
+        ))
     }
     async fn request(
         &self,
@@ -104,6 +171,10 @@ impl TosMultipart {
         .map_err(native::error)?;
         url.query_pairs_mut()
             .extend_pairs(query.iter().map(|(k, v)| (*k, v.as_str())));
+        if let Some(q) = url.query() {
+            let canonical = q.replace('+', "%20");
+            url.set_query(Some(&canonical));
+        }
         let request = http::Request::builder()
             .method(method)
             .uri(url.as_str())
@@ -124,11 +195,14 @@ impl TosMultipart {
             .await
             .map_err(native::error)?;
         parts.headers.remove(http::header::HOST);
+        let started = std::time::Instant::now();
         let result = self
             .transport
             .send(http::Request::from_parts(parts, body))
             .await
             .map_err(native::error)?;
+        self.governor
+            .observe(result.status().as_u16(), started.elapsed());
         if result.status() == http::StatusCode::NOT_FOUND {
             return Err(object_store::Error::NotFound {
                 path: path.to_string(),

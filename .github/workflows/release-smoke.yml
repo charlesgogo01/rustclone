@@ -1,0 +1,40 @@
+name: Verify release downloads
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - name: Check public archive, version, copy and content verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          pkg="rustclone-$TAG-$PLATFORM"
+          for file in SHA256SUMS "$pkg.tar.gz"; do
+            curl --fail --location --retry 4 --retry-all-errors "$base/$file" -o "$file"
+          done
+          grep -F "  $pkg.tar.gz" SHA256SUMS | shasum -a 256 -c -
+          tar -xzf "$pkg.tar.gz"
+          cd "$pkg"
+          test "$(./rustclone --version)" = "rustclone ${TAG#v}"
+          mkdir source
+          printf 'hello rustclone\n' > source/hello.txt
+          ./rustclone copy "$PWD/source" "$PWD/backup"
+          ./rustclone check "$PWD/source" "$PWD/backup" --download
+          cmp source/hello.txt backup/hello.txt

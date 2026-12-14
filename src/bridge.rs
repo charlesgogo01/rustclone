@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Command};
 
-fn join(root: &str, suffix: &str) -> String {
+pub(crate) fn join(root: &str, suffix: &str) -> String {
     if suffix.is_empty() {
         root.into()
     } else if root.ends_with(':') {
@@ -544,6 +544,7 @@ pub(crate) async fn execute_verified(config: &Config, task: &Task) -> Result<Opt
         }
         unchanged(&task.object, actual)?;
         let (mut cmd, path) = command(config, &task.destination, "rustclone_dst")?;
+        crate::cluster::before_publish().await?;
         checked(cmd.args(["deletefile", &join(&path, key)]).output().await?)?;
         return Ok(None);
     }
@@ -577,6 +578,7 @@ pub(crate) async fn execute_verified(config: &Config, task: &Task) -> Result<Opt
         if task.transfer.ignore_existing {
             cmd.arg("--ignore-existing");
         }
+        crate::cluster::before_publish().await?;
         checked(cmd.output().await?)?;
         unchanged(&task.object, stat(config, &task.source, key).await?)?;
     }

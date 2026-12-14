@@ -12,3 +12,9 @@ job_transfers = 16
 # Applies to node-a and supervisor children node-a.0, node-a.1, etc.
 # [runtime.workers."node-a"]
 # transfers = 2
+
+# Optional adaptive concurrency. The bandwidth target is per worker process.
+# [runtime.adaptive]
+# enabled = true
+# latency_ms = 800
+# bandwidth_mib = 100

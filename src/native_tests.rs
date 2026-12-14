@@ -913,6 +913,20 @@ async fn native_tos_metadata_time_update_and_multipart_attributes_are_tos4_signe
     };
     let backend = crate::tos_upload::TosMultipart::new(&config, &service)?
         .with_transport(HttpTransporter::new(fixture.clone()));
+    for i in 0..3 {
+        fixture
+            .state
+            .lock()
+            .unwrap()
+            .objects
+            .insert(format!("other items/{i}"), vec![i]);
+    }
+    let (page, cursor) = backend.list_page("other items/", None).await?;
+    assert_eq!(page.objects.len(), 2);
+    assert_eq!(cursor.as_deref(), Some("2"));
+    let (page, cursor) = backend.list_page("other items/", cursor.as_deref()).await?;
+    assert!(cursor.is_none());
+    assert_eq!(page.objects[0].location.as_ref(), "other items/2");
     let object = crate::model::Snapshot {
         key: "中文 %2F #.bin".into(),
         size: 4,
@@ -954,6 +968,6 @@ async fn native_tos_metadata_time_update_and_multipart_attributes_are_tos4_signe
     let state = fixture.state.lock().unwrap();
     assert_eq!(state.time_metadata.as_deref(), Some("1700000000.1"));
     assert_eq!(state.metadata_updates, 1);
-    assert_eq!(state.checked_signatures, 3);
+    assert_eq!(state.checked_signatures, 5);
     Ok(())
 }
